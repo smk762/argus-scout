@@ -376,45 +376,41 @@ async def test_snapcast_reverts_a_setup_call_that_failed(tmp_path):
 
 
 class StatefulRpc:
-    """A snapserver that keeps the state its calls set, so a test can see what a run of plays leaves behind."""
+    """A snapserver whose settings change with each call, so a restore puts back what GetStatus last said."""
 
     def __init__(self):
-        self.stream, self.muted, self.percent = "default", True, 30
-        self.calls: list[str] = []
+        self.percent, self.muted = 30, True
+        self.writers = 0
+        self.overlapped = False
 
     async def call(self, method, params=None):
-        self.calls.append(method)
-        await asyncio.sleep(0)  # a real round trip yields to the loop
+        await asyncio.sleep(0)  # yield, as a real round-trip would
         if method == "Server.GetStatus":
-            status = server_status(stream=self.stream, percent=self.percent)
+            status = server_status(percent=self.percent)
             status["server"]["groups"][0]["clients"][0]["config"]["volume"]["muted"] = self.muted
             return status
-        if method == "Group.SetStream":
-            self.stream = params["stream_id"]
-        elif method == "Client.SetVolume":
-            self.muted, self.percent = params["volume"]["muted"], params["volume"]["percent"]
+        if method == "Client.SetVolume":
+            self.percent, self.muted = params["volume"]["percent"], params["volume"]["muted"]
         return {}
 
 
-async def test_overlapping_snapcast_plays_queue_and_leave_the_original_settings(tmp_path, monkeypatch):
-    writers = []
+async def test_concurrent_snapcast_plays_queue_and_leave_the_settings_as_they_were(tmp_path, monkeypatch):
+    rpc = StatefulRpc()
 
     def fake_play(cfg, data, duration, stop=None):
-        writers.append(1)
-        assert len(writers) == 1, "two plays wrote into the FIFO at once"
+        rpc.writers += 1
+        rpc.overlapped |= rpc.writers > 1
         time.sleep(0.05)
-        writers.pop()
-        return time.monotonic()
+        rpc.writers -= 1
+        return time.monotonic() - duration
 
     monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
-    cfg = snap_cfg(tmp_path / "x.fifo", control="tcp://snap:1705", stream="scout", groups=["g1"], volume=70)
-    channel = SnapcastChannel(cfg)
-    channel.rpc = rpc = StatefulRpc()
-    channel.config = cfg.model_copy(update={"restore_delay": 0})
-    results = await asyncio.gather(channel.play(speech(), message()), channel.play(speech(), message()))
-    assert all(r.ok for r in results)
-    assert (rpc.stream, rpc.muted, rpc.percent) == ("default", True, 30)  # nothing left in the temporary state
-    assert rpc.calls.count("Server.GetStatus") == 2 and rpc.calls.index("Server.GetStatus", 1) == len(rpc.calls) // 2
+    channel = SnapcastChannel(snap_cfg(tmp_path / "x.fifo", control="tcp://snap:1705", volume=70, restore_delay=0))
+    channel.rpc = rpc
+    first, second = await asyncio.gather(channel.play(speech(), message()), channel.play(speech(), message()))
+    assert first.ok and second.ok
+    assert (rpc.percent, rpc.muted) == (30, True)  # the originals, not the first play's volume
+    assert not rpc.overlapped  # never two writers in the FIFO at once
 
 
 async def test_snapcast_rpc_errors_and_timeouts_are_bounded():

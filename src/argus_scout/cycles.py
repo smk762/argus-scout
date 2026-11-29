@@ -6,7 +6,7 @@ These are the seams later phases fill in. The structure is already the real one:
   every run, so a policy edit applies on the next tick and **a bad edit degrades to defaults while the
   cycle keeps running**. It reads open events from :meth:`Inbox.open_grouped <argus_scout.inbox.Inbox.open_grouped>`,
   skips rest hours, and decides each group through :func:`~argus_scout.heartbeat.explain`. When groups pass
-  :func:`~argus_scout.heartbeat.report_gate` (capped at ``report.max_items``, most severe first) and at
+  :func:`~argus_scout.heartbeat.report_gate` (capped at ``report.max_items``, news first, then most severe) and at
   least one of them is news (:meth:`StatusCycle.is_news`: not yet announced in its current form, or its
   ``reannounce`` interval has passed), it has the :class:`~argus_scout.narrative.Narrator` write a
   ``status`` report, marks the groups announced, and hands the report to :func:`deliver`. The report's
@@ -60,7 +60,7 @@ from argus_scout.prometheus import PrometheusClient
 from argus_scout.rules_file import SignalRulesFile
 from argus_scout.scheduler import Clock, DailyAt, Every, Scheduler, utc_now
 from argus_scout.severity import rank
-from argus_scout.signals import SignalState, evaluate
+from argus_scout.signals import Evaluation, SignalState, evaluate
 from argus_scout.sources import BoundSource, Sources, build_sources
 from argus_scout.store.base import Report, Store
 from argus_scout.tariff import TariffFile
@@ -156,17 +156,17 @@ class StatusCycle:
     def reportable_groups(self, result: StatusResult, policy: HeartbeatPolicy, now: datetime) -> list[EventGroup]:
         """The groups the report gate let through, most severe first, at most ``report.max_items``.
 
-        News (:meth:`is_news`) takes the slots first: otherwise enough open, already-announced groups of a higher
-        severity would cut a new one off every tick, and it would never be reported or marked announced."""
+        News (:meth:`is_news`) has first claim on the slots and repeats fill what is left, so N open,
+        already-announced groups of a higher severity never crowd a new one out of every report."""
         groups = [g for g, d in zip(result.groups, result.decisions, strict=True) if d.report]
 
-        def by_severity(g: EventGroup) -> tuple[int, float]:
-            return -rank(g.latest.severity), -g.latest.generated_at.timestamp()
+        def severity(g: EventGroup) -> tuple[int, float]:
+            return (-rank(g.latest.severity), -g.latest.generated_at.timestamp())
 
-        if policy.report_max_items > 0 and len(groups) > policy.report_max_items:
-            groups.sort(key=lambda g: (not self.is_news(g, policy, now), *by_severity(g)))
-            groups = groups[: policy.report_max_items]
-        groups.sort(key=by_severity)
+        groups.sort(key=severity)
+        if 0 < policy.report_max_items < len(groups):
+            groups.sort(key=lambda g: not self.is_news(g, policy, now))  # stable: severity order within each
+            groups = sorted(groups[: policy.report_max_items], key=severity)
         return groups
 
     def is_news(self, group: EventGroup, policy: HeartbeatPolicy, now: datetime) -> bool:
@@ -250,15 +250,20 @@ class AnalysisCycle:
         self.engine = RecommendationEngine(store, approvals, clock=clock)
         self.last_run: datetime | None = None
         self.last: CycleReport | None = None
+        self.evaluation: Evaluation | None = None
+        """The last cycle's evaluation (which rules were answered, unknown, and their hits), for ``/metrics``;
+        ``None`` until a cycle evaluates, and again after one skips (no Prometheus, no or unreadable rules)."""
 
     async def __call__(self) -> CycleReport | None:
         now = self.last_run = self.clock()
         if self.client is None or not self.rules.path:
             log.info("analysis.skipped", reason="no prometheus_url" if self.client is None else "no signals file")
+            self.evaluation = None
             return None
         ruleset = self.rules.get()
         if ruleset.file_error:
             log.warning("analysis.rules_unreadable", path=self.rules.path, error=ruleset.file_error)
+            self.evaluation = None
             return None
         hits = await evaluate(ruleset.rules, self.client, now, state=self.state)
         tariff = self.tariff.get()
@@ -268,6 +273,7 @@ class AnalysisCycle:
             )
         )
         report = self.engine.run_cycle(hits)
+        self.evaluation = hits
         if report.unknown:
             log.warning("analysis.rules_unknown", rules=sorted(report.unknown))
         self.last = report

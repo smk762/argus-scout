@@ -333,9 +333,9 @@ class SnapcastChannel:
         self.rpc = (
             SnapcastRpc(config.control, timeout=config.control_timeout, fetcher=fetcher) if config.control else None
         )
-        # One playback at a time: a second play's GetStatus would record the first's changes as the originals and
-        # put them back last, and two writers into one FIFO interleave their PCM.
         self._playing = asyncio.Lock()
+        """One play at a time: an overlapping one would snapshot the first's changes as its originals and put
+        them back after the first restored, and two writers would interleave their PCM in the FIFO."""
 
     async def deliver(self, message: Delivery) -> DeliveryResult:
         return DeliveryResult(ok=False, error="snapcast is a voice channel: it plays speech, not text")
@@ -352,7 +352,7 @@ class SnapcastChannel:
         return errors
 
     async def play(self, audio: SpeechAudio, message: Delivery) -> DeliveryResult:
-        async with self._playing:
+        async with self._playing:  # snapshot, setup, playback and restore are one critical section
             return await self._play(audio)
 
     async def _play(self, audio: SpeechAudio) -> DeliveryResult:
