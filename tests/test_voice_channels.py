@@ -375,6 +375,44 @@ async def test_snapcast_reverts_a_setup_call_that_failed(tmp_path):
     assert snap.calls[-1][1]["volume"] == {"muted": True, "percent": 30}
 
 
+class StatefulRpc:
+    """A snapserver whose settings change with each call, so a restore puts back what GetStatus last said."""
+
+    def __init__(self):
+        self.percent, self.muted = 30, True
+        self.writers = 0
+        self.overlapped = False
+
+    async def call(self, method, params=None):
+        await asyncio.sleep(0)  # yield, as a real round-trip would
+        if method == "Server.GetStatus":
+            status = server_status(percent=self.percent)
+            status["server"]["groups"][0]["clients"][0]["config"]["volume"]["muted"] = self.muted
+            return status
+        if method == "Client.SetVolume":
+            self.percent, self.muted = params["volume"]["percent"], params["volume"]["muted"]
+        return {}
+
+
+async def test_concurrent_snapcast_plays_queue_and_leave_the_settings_as_they_were(tmp_path, monkeypatch):
+    rpc = StatefulRpc()
+
+    def fake_play(cfg, data, duration, stop=None):
+        rpc.writers += 1
+        rpc.overlapped |= rpc.writers > 1
+        time.sleep(0.05)
+        rpc.writers -= 1
+        return time.monotonic() - duration
+
+    monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
+    channel = SnapcastChannel(snap_cfg(tmp_path / "x.fifo", control="tcp://snap:1705", volume=70, restore_delay=0))
+    channel.rpc = rpc
+    first, second = await asyncio.gather(channel.play(speech(), message()), channel.play(speech(), message()))
+    assert first.ok and second.ok
+    assert (rpc.percent, rpc.muted) == (30, True)  # the originals, not the first play's volume
+    assert not rpc.overlapped  # never two writers in the FIFO at once
+
+
 async def test_snapcast_rpc_errors_and_timeouts_are_bounded():
     async with FakeSnapserver(fail={"Server.GetStatus"}) as snap:
         with pytest.raises(ChannelError, match="Server.GetStatus.*nope"):

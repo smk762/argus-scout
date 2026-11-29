@@ -297,6 +297,22 @@ async def test_a_new_item_is_news_and_the_old_one_rides_along(store):
     assert report is not None and sorted(report.meta["facts"]["events"]) == ["a", "b"]
 
 
+async def test_a_new_item_is_never_crowded_out_by_announced_more_severe_ones(store, write_file):
+    clock = Clock()
+    inbox = Inbox(store, clock=clock)
+    inbox.ingest(ev("ups", "critical", "UPS on battery"))
+    inbox.ingest(ev("raid", "critical", "RAID degraded"))
+    cycle = status_cycle(store, PolicyFile(write_file("hb.yaml", "report:\n  max_items: 2\n")), clock, inbox=inbox)
+    assert (await cycle()).report is not None
+    assert (await cycle()).report is None  # both announced, nothing new
+    inbox.ingest(ev("fan", "warning", "Fan failed"))
+    report = (await cycle()).report
+    assert report is not None
+    events = report.meta["facts"]["events"]
+    assert "fan" in events and len(events) == 2  # the news takes a slot; one repeat rides along
+    assert (await cycle()).report is None  # and it was marked announced
+
+
 async def test_an_item_clearing_is_not_news(store):
     clock = Clock()
     inbox = Inbox(store, clock=clock)
