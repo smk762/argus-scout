@@ -55,7 +55,10 @@ snapcast = "argus_scout.channels.snapcast:SnapcastChannel"
 mask = "argus_scout.channels.mask:MaskChannel"
 
 [project.urls]
+Homepage = "https://dragonhound.dev/packages/scout/"
+Documentation = "https://docs.dragonhound.dev/packages/scout/"
 Repository = "https://github.com/smk762/argus-scout"
+Issues = "https://github.com/smk762/argus-scout/issues"
 
 [tool.hatch.version]
 source = "vcs"

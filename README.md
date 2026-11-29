@@ -5,6 +5,9 @@
 
 # argus-scout
 
+[![dragonhound.dev](https://img.shields.io/badge/dragonhound.dev-argus--scout-1d5f74)](https://dragonhound.dev/packages/scout/)
+[![Docs](https://img.shields.io/badge/docs-docs.dragonhound.dev-2a4a7a)](https://docs.dragonhound.dev/packages/scout/)
+
 Homelab intelligence for the Argus suite. Scout reads your telemetry, reasons about it, and reports back with
 briefings and recommendations.
 
