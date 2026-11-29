@@ -141,6 +141,13 @@ def test_missing_config_raises(tmp_path):
         load_config(tmp_path / "nope.yaml")
 
 
+def test_undecodable_config_raises_config_error(tmp_path):
+    path = tmp_path / "scout.yaml"
+    path.write_bytes(b"store: {path: caf\xe9.db}\n\xff\xfe")  # Latin-1, not UTF-8
+    with pytest.raises(ConfigError, match="cannot decode config as UTF-8"):
+        load_config(path, load_env=False)
+
+
 def test_entries_commented_out_at_any_depth_read_as_empty(write_file):
     text = """
 schedule:
