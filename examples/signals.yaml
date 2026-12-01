@@ -27,7 +27,11 @@
 #   rejection_ttl   optional: a rejected proposal may be raised again after this long.
 #                   Without it a rejection holds until the signal escalates past the rejected severity
 #   expires_after   optional: an unanswered proposal is retired this long after the signal was last
-#                   seen (default 7d). It is also retired once the signal has cleared for an hour
+#                   seen (default 7d). It is also retired once the signal has cleared for clear_after
+#   clear_after     optional: how long the rule must be answered without the instance before its
+#                   proposal retires as cleared (default 1h). An outage restarts this clock
+#   cooldown        optional: after a proposal retires as cleared, a new hit for the same instance
+#                   raises nothing for this long, unless it is more severe. For signals that flap
 #   recommendation  title, action, rationale, impact (low | medium | high...), confidence (low | medium | high)
 #
 # Text placeholders: {value} {threshold} {op} {rule} {severity} {for}, plus any
