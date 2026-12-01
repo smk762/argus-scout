@@ -67,6 +67,15 @@ class DecisionBody(_Body):
     revision: Annotated[int, Field(ge=0, strict=True)]
 
 
+class DeployedBody(_Body):
+    """A person recording that they carried an approved recommendation out: who, an optional note, and the
+    ``revision`` they viewed. Scout never does this itself."""
+
+    by: By
+    note: Reason = ""
+    revision: Annotated[int, Field(ge=0, strict=True)]
+
+
 def _regex(value: str) -> str:
     try:
         re.compile(value)

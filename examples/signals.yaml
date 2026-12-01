@@ -32,6 +32,8 @@
 #                   proposal retires as cleared (default 1h). An outage restarts this clock
 #   cooldown        optional: after a proposal retires as cleared, a new hit for the same instance
 #                   raises nothing for this long, unless it is more severe. For signals that flap
+#   verify_for      optional: after a person records a recommendation deployed, how long scout
+#                   watches whether its signal cleared (default 1h notice, 6h warning, 24h critical)
 #   recommendation  title, action, rationale, impact (low | medium | high...), confidence (low | medium | high)
 #
 # Text placeholders: {value} {threshold} {op} {rule} {severity} {for}, plus any

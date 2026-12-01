@@ -28,6 +28,7 @@ from argus_scout.sources import build_sources
 from argus_scout.store import SqliteStore
 from argus_scout.tariff import TariffFile, coverage_gaps, current_period, load_tariff, next_period_change
 from argus_scout.tariff_rules import evaluate_tariff
+from argus_scout.verify import Verifier
 
 app = typer.Typer(
     help="Homelab intelligence: reads your telemetry and reports back. It never acts.", no_args_is_help=True
@@ -322,6 +323,7 @@ def analyze(
 
         hits = asyncio.run(run())
         report = engine.run_cycle(hits)
+        report.verdicts = Verifier(store, clock=engine.clock).run(hits, ruleset.rules)
     finally:
         store.close()
     typer.echo(f"{len(ruleset.rules)} rules: {len(hits)} firing, {hits.pending} pending")

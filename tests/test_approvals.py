@@ -185,17 +185,87 @@ def test_impact_levels():
 SRC = Path(__file__).resolve().parent.parent / "src" / "argus_scout"
 
 
+DEPLOYED_ROUTE = "server/routes/recommendations.py"
+"""The one module that may call ``mark_deployed``: a person's ``POST /api/recommendations/{id}/deployed``."""
+
+
+def _deployed_offenders(rel: str, source: str) -> list[str]:
+    """Where ``rel`` could set ``deployed``: naming the status (``Status.DEPLOYED``, ``"deployed"``), calling
+    ``mark_deployed`` outside the person's route, calling ``transition`` with anything but a literal ``Status.X``,
+    or using ``CARRIED_OUT`` other than as a ``list_recommendations`` filter or in a comparison."""
+    tree = ast.parse(source)
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    out = []
+    for node in ast.walk(tree):
+        where = f"{rel}:{getattr(node, 'lineno', 0)}"
+        if isinstance(node, ast.Attribute) and node.attr == "DEPLOYED":
+            out.append(where)
+        if isinstance(node, ast.Constant) and node.value == "deployed":
+            out.append(where)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr == "mark_deployed" and rel != DEPLOYED_ROUTE:
+                out.append(where)
+            if node.func.attr == "transition":
+                arg = node.args[0] if node.args else None
+                literal = (
+                    isinstance(arg, ast.Attribute) and isinstance(arg.value, ast.Name) and arg.value.id == "Status"
+                )
+                if not literal:
+                    out.append(where)
+        if isinstance(node, ast.Name) and node.id == "CARRIED_OUT" and not isinstance(parents.get(node), ast.alias):
+            parent = parents.get(node)
+            read = isinstance(parent, ast.Compare) or (
+                isinstance(parent, ast.Call)
+                and isinstance(parent.func, ast.Attribute)
+                and parent.func.attr == "list_recommendations"
+                and parent.args
+                and parent.args[0] is node
+            )
+            if not read:
+                out.append(where)
+    return out
+
+
 def test_no_code_path_sets_deployed():
-    """Only a person records ``deployed``. Outside the lifecycle's own definition (recommendations.py),
-    nothing in src/ may name ``Status.DEPLOYED`` or the "deployed" status string."""
+    """Only a person records ``deployed``, through the one route. Outside the lifecycle's own definition
+    (recommendations.py), nothing in src/ may name the status, call ``mark_deployed`` (but that route), move a
+    recommendation to a status it computes, or use ``CARRIED_OUT`` but to read by it. So the engine, the cycles,
+    the verifier and the standing approvals can't set it."""
     offenders = []
     for path in SRC.rglob("*.py"):
         rel = path.relative_to(SRC).as_posix()
         if rel == "recommendations.py":
             continue
-        for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.Attribute) and node.attr == "DEPLOYED":
-                offenders.append(f"{rel}:{node.lineno}")
-            if isinstance(node, ast.Constant) and node.value == "deployed":
-                offenders.append(f"{rel}:{node.lineno}")
+        offenders += _deployed_offenders(rel, path.read_text())
     assert offenders == []
+    route = (SRC / DEPLOYED_ROUTE).read_text()
+    assert ".mark_deployed(" in route, "the walker's allowlist names the module that really records it"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "rec.status = Status.DEPLOYED",
+        "rec.transition('deployed')",
+        "rec.mark_deployed()",
+        "rec.transition(CARRIED_OUT)",
+        "rec.transition(next_status)",
+        "rec.status = CARRIED_OUT",
+        "store.save_recommendation(rec, expected_status=CARRIED_OUT)",
+    ],
+)
+def test_the_deployed_walker_bites(source):
+    assert _deployed_offenders("engine.py", source)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "store.list_recommendations(CARRIED_OUT, limit=5)",
+        "if rec.status == CARRIED_OUT: pass",
+        "from argus_scout.recommendations import CARRIED_OUT",
+        "rec.transition(Status.PROPOSED)",
+    ],
+)
+def test_the_deployed_walker_allows_reads(source):
+    assert _deployed_offenders("verify.py", source) == []

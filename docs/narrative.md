@@ -38,8 +38,9 @@ done for an HTTP request may go over them.
 ## What the model sees
 
 Only facts from scout's store reach the model: open inbox items (grouped), recommendations awaiting a decision and
-approved ones, recent rejections with the reasons people gave, the tariff period and its next change, and your
-notes. Nothing else, so nothing else can be claimed. Each fact line is clipped to 300 characters.
+approved ones, verdicts on deployed recommendations since the last report of that kind ("Checked after deploy",
+see [After deploy](api.md#after-deploy)), recent rejections with the reasons people gave, the tariff period and
+its next change, and your notes. Nothing else, so nothing else can be claimed. Each fact line is clipped to 300 characters.
 
 ### Time and greeting
 
@@ -185,7 +186,8 @@ An answer that came back is still not delivered unless it is whole. Scout falls 
   that was all `<think>` block is empty after cleaning, so it lands here.
 - **it leaves out something that needs attention** (`hollow`, rule `missing_items`): it must name
   - every open item that is a warning or critical, or needs an acknowledgement, and
-  - in a `morning` or `evening` briefing, every open recommendation (proposed or approved) at warning or above. A
+  - in a `morning` or `evening` briefing, every open recommendation (proposed or approved) at warning or above, and
+    every `not_fixed` verdict after deploy (a warning-tier fact; `verified` and `inconclusive` are notice). A
     `status` update lists only open items and rejections, so only its items are required.
 
   Only what the prompt actually held is required: a fact the budget cut (above) was never shown to the model, so

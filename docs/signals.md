@@ -60,6 +60,7 @@ rules:
 | `expires_after` | `7d` | An unanswered proposal is retired this long after the signal was last seen |
 | `clear_after` | `1h` | How long the rule must be answered without the instance before its proposal retires as cleared |
 | `cooldown` | none | After a proposal retires as cleared, how long a new hit for the instance raises nothing, unless it is more severe |
+| `verify_for` | by severity | After a person records the recommendation deployed, how long to watch whether it cleared: 1h for notice, 6h for warning, 24h for critical, never shorter than `for` (see [After deploy](api.md#after-deploy)) |
 | `recommendation` | required | `title`, `action`, `rationale`, `impact` (default `low`), `confidence` (`low`, `medium` default, `high`) |
 
 **`for`.** Each cycle (`schedule.analysis_interval`, 15 minutes by default) runs every query once. A sample that

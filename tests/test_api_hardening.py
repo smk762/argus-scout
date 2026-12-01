@@ -398,16 +398,17 @@ def test_decisions_use_the_injected_clock(engine, store, client, clock):
 def test_revision_migration_reads_old_rows_as_zero_and_replays_harmlessly(tmp_path):
     from argus_scout.store.sqlite import MIGRATIONS, SCHEMA_VERSION
 
+    REVISIONS = 9  # the migration that added recommendation_revisions
     db = tmp_path / "old.db"
     with SqliteStore(db) as s:
         rec = Recommendation(title="from v0.0")
         s.save_recommendation(rec)
     conn = sqlite3.connect(db)
     conn.execute("DROP TABLE recommendation_revisions")  # back to the schema before migration 9
-    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION - 1}")
+    conn.execute(f"PRAGMA user_version = {REVISIONS - 1}")
     conn.commit()
     conn.close()
-    assert "recommendation_revisions" in MIGRATIONS[-1]
+    assert "recommendation_revisions" in MIGRATIONS[REVISIONS - 1]
     with SqliteStore(db) as s:
         assert s.schema_version == SCHEMA_VERSION
         old = s.get_recommendation(rec.id)
@@ -415,7 +416,7 @@ def test_revision_migration_reads_old_rows_as_zero_and_replays_harmlessly(tmp_pa
         old.title = "edited"
         s.save_recommendation(old, expected_revision=0)
         assert s.get_recommendation(rec.id).revision == 1
-        s._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION - 1}")
+        s._conn.execute(f"PRAGMA user_version = {REVISIONS - 1}")
     with SqliteStore(db) as s:  # migration 9 again over its own table: nothing lost
         assert s.get_recommendation(rec.id).revision == 1
 

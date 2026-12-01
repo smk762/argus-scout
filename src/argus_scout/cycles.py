@@ -65,6 +65,7 @@ from argus_scout.sources import BoundSource, Sources, build_sources
 from argus_scout.store.base import Report, Store
 from argus_scout.tariff import TariffFile
 from argus_scout.tariff_rules import evaluate_tariff
+from argus_scout.verify import Verifier
 
 log = structlog.get_logger()
 
@@ -248,6 +249,7 @@ class AnalysisCycle:
         self.clock = clock
         self.state = SignalState(store)
         self.engine = RecommendationEngine(store, approvals, clock=clock)
+        self.verifier = Verifier(store, clock=clock)
         self.last_run: datetime | None = None
         self.last: CycleReport | None = None
         self.evaluation: Evaluation | None = None
@@ -274,6 +276,7 @@ class AnalysisCycle:
         )
         hits = hits.settle(ruleset.rules, now, state=self.state)
         report = self.engine.run_cycle(hits)
+        report.verdicts = self.verifier.run(hits, ruleset.rules)
         self.evaluation = hits
         if report.unknown:
             log.warning("analysis.rules_unknown", rules=sorted(report.unknown))

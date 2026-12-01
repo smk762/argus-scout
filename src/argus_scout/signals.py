@@ -18,6 +18,7 @@ something about the ones that cross it" is a rule, not code. ::
         expires_after: 7d               # optional: an unanswered proposal goes stale after this long
         clear_after: 2h                 # optional: answered and clear this long before a proposal retires
         cooldown: 12h                   # optional: after it retires as cleared, no new proposal for this long
+        verify_for: 6h                  # optional: after a person records it deployed, watch this long
         recommendation:
           title: "{mountpoint} on {instance} is {value:.0f}% full"
           action: Free space on {mountpoint} or grow the volume.
@@ -258,6 +259,9 @@ class RuleBase(_Strict):
     cooldown: timedelta | None = None
     """After an instance's proposal retires as cleared, how long a new hit for it raises nothing (unless it is more
     severe than the retired one)."""
+    verify_for: timedelta | None = None
+    """How long to watch a recommendation's key after a person records it deployed (:mod:`argus_scout.verify`);
+    unset is a default by severity. Never shorter than the rule's ``for``."""
     recommendation: RecommendationTemplate
 
     @field_validator("name")
@@ -274,16 +278,16 @@ class RuleBase(_Strict):
             raise ValueError("must not be empty")
         return value.strip()
 
-    @field_validator("rejection_ttl", "expires_after", "clear_after", "cooldown", mode="before")
+    @field_validator("rejection_ttl", "expires_after", "clear_after", "cooldown", "verify_for", mode="before")
     @classmethod
     def _optional_duration(cls, value: Any) -> Any:
         return None if value is None else parse_duration(value)
 
-    @field_validator("cooldown")
+    @field_validator("cooldown", "verify_for")
     @classmethod
-    def _cooldown(cls, value: timedelta | None) -> timedelta | None:
+    def _positive(cls, value: timedelta | None) -> timedelta | None:
         if value is not None and value <= timedelta(0):
-            raise ValueError("must be longer than 0s (leave it out for no cooldown)")
+            raise ValueError("must be longer than 0s (leave it out for the default)")
         return value
 
     @model_validator(mode="after")

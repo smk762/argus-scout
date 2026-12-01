@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Protocol, runtime_checkable
 
 from argus_scout.approvals import StandingRule
@@ -79,6 +79,46 @@ class Report:
     generated_at: datetime
     text: str
     meta: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class Verification:
+    """Whether a deployed recommendation's signal cleared (:mod:`argus_scout.verify`): its watch window, the time
+    within it the rule couldn't be answered, and once decided, the verdict. A verdict is written once."""
+
+    rec_id: str
+    started_at: datetime
+    """When the person recorded it deployed: the window opens here."""
+    window: timedelta
+    checked_at: datetime
+    """How far into the window the watch has accounted for."""
+    unknown: timedelta = timedelta(0)
+    """The part of the window the rule was unknown (or scout wasn't looking)."""
+    verdict: str | None = None
+    """``verified``, ``not_fixed`` or ``inconclusive``; None while the window is open."""
+    decided_at: datetime | None = None
+    value: float | None = None
+    """For ``not_fixed``: the reading when the key hit again."""
+    peak: float | None = None
+    """For ``not_fixed``: the most severe reading before the deploy."""
+    detail: str = ""
+
+    @property
+    def ends_at(self) -> datetime:
+        return self.started_at + self.window
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "verdict": self.verdict,
+            "started_at": self.started_at.isoformat(),
+            "ends_at": self.ends_at.isoformat(),
+            "window_seconds": int(self.window.total_seconds()),
+            "unknown_seconds": int(self.unknown.total_seconds()),
+            "decided_at": self.decided_at.isoformat() if self.decided_at else None,
+            "value": self.value,
+            "peak": self.peak,
+            "detail": self.detail,
+        }
 
 
 @dataclass
@@ -283,6 +323,21 @@ class Store(Protocol):
     # -- counts for /metrics ------------------------------------------------------------
     def recommendation_counts(self) -> dict[Status, int]: ...
 
+    # -- verification after deploy ----------------------------------------------------
+    def get_verification(self, rec_id: str) -> Verification | None: ...
+
+    def save_verification(self, verification: Verification) -> bool:
+        """Write the watch's progress or verdict; False (nothing written) once a verdict is stored."""
+        ...
+
+    def verifications_since(self, since: datetime, limit: int = 50) -> list[Verification]:
+        """Verdicts decided after ``since``, newest first."""
+        ...
+
+    def verification_counts(self) -> dict[str, int]:
+        """Decided verdicts by verdict, for ``/metrics``."""
+        ...
+
     def approval_counts(self) -> dict[str, int]: ...
 
     def open_event_counts(self, *, now: datetime | None = None) -> dict[str, int]: ...
@@ -304,4 +359,5 @@ __all__ = [
     "StoreConflict",
     "Transition",
     "Unchecked",
+    "Verification",
 ]

@@ -5,9 +5,11 @@
                └──→ retired (expired: the signal cleared, or it went stale unanswered)
 
 Scout only ever moves a recommendation as far as ``approved``. ``deployed``
-is a person recording that they carried it out; nothing in scout executes a
-recommendation. ``proposed → retired`` withdraws a proposal nobody acted on;
-retiring is terminal and does nothing, so it keeps the advisory-only rule.
+is a person recording that they carried it out (:meth:`Recommendation.mark_deployed`,
+called only by ``POST /api/recommendations/{id}/deployed``); nothing in scout executes a
+recommendation. Scout then only *watches* a deployed one (:mod:`argus_scout.verify`), which
+changes no status. ``proposed → retired`` withdraws a proposal nobody acted on; retiring is
+terminal and does nothing, so it keeps the advisory-only rule.
 """
 
 from __future__ import annotations
@@ -45,6 +47,11 @@ TRANSITIONS: dict[Status, frozenset[Status]] = {
     Status.REJECTED: frozenset(),
     Status.RETIRED: frozenset(),
 }
+
+CARRIED_OUT = Status.DEPLOYED
+"""The status a person records when they carried a recommendation out. Other modules may only *read* by it (a
+``list_recommendations`` filter or a comparison); ``tests/test_approvals.py`` refuses anything else, and any other
+mention of the status, outside this module."""
 
 ApprovalSource = Literal["manual", "standing"]
 
@@ -89,6 +96,8 @@ class Recommendation:
     # The most severe reading of the signal behind it while it has been open (see "Escalation wording" in
     # :mod:`argus_scout.signals`). None when not raised from a signal, or saved before scout kept it.
     peak: float | None = None
+    # When a person recorded that they carried it out (:meth:`mark_deployed`); None until then.
+    deployed_at: datetime | None = None
 
     def transition(self, new_status: Status, *, now: datetime | None = None) -> bool:
         """Move to ``new_status`` if the lifecycle allows it. Returns whether it moved."""
@@ -105,6 +114,14 @@ class Recommendation:
         self.approval_source = "standing" if rule_id else "manual"
         self.approved_by_rule = rule_id
         self.approved_at = self.updated_at
+        return True
+
+    def mark_deployed(self, *, now: datetime | None = None) -> bool:
+        """A person recording that they carried an approved recommendation out. Scout never calls this: only the
+        ``deployed`` route does, for a person."""
+        if not self.transition(Status.DEPLOYED, now=now):
+            return False
+        self.deployed_at = self.updated_at
         return True
 
     def reject(self, reason: str = "", *, now: datetime | None = None) -> bool:
@@ -147,6 +164,7 @@ class Recommendation:
             retired_reason=str(raw.get("retired_reason") or ""),
             revision=int(raw.get("revision") or 0),
             peak=_float_or_none(raw.get("peak")),
+            deployed_at=parse_dt(raw.get("deployed_at")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -173,6 +191,7 @@ class Recommendation:
             "retired_reason": self.retired_reason,
             "revision": self.revision,
             "peak": self.peak,
+            "deployed_at": self.deployed_at.isoformat() if self.deployed_at else None,
         }
 
 
