@@ -1,28 +1,34 @@
-# Optional: mount the suite settings file (argus_cortex.settings) into the scout containers, read-only.
+# Optional: share the host's suite settings file (argus_cortex.settings) with the scout containers, read-only.
 #
-#   python -m argus_cortex.settings --init                # creates ~/.config/argus/suite.env, mode 600
+#   python -m argus_cortex.settings --container           # the one-off host setup, printed for this host
 #   COMPOSE_FILE=compose.yaml:compose.suite.yaml          # in the shell or a .env beside this file, or pass both with -f
 #
-# A separate file because compose cannot make a bind mount optional: with it in compose.yaml, a host without a
-# suite file would not start. What scout reads from it: the GPU broker's ARGUS_GPU_BROKER_URL and
-# ARGUS_GPU_BROKER_TOKEN, and the suite-wide service URLs (ARGUS_XTTS_URL, ARGUS_TTS_URL, ARGUS_MASK_URL) for a
-# services.echo or mask channel that leaves its url out. Anything set in config/.env or the environment still wins.
+# The file is /etc/argus/suite.env, owned by root, group argus (gid 8120), mode 640 (argus-cortex ADR-0009). The
+# directory is mounted, not the file, so a rotated token reaches the running containers; group 8120 lets scout read
+# it when SCOUT_USER runs it as someone other than root, and is harmless as root. Check a container user before
+# starting with: python -m argus_cortex.settings --as <uid>:8120
 #
-# Known limit (smk762/argus-cortex#218): argus-cortex reads the file only when it is owned by root or by the user
-# the process runs as, and a mode-600 file can be opened only by its owner. A container running as root refuses a
-# file owned by another user, and one running as another user cannot open it, so today the mounted file must be
-# owned by root. Otherwise it is ignored with a warning and scout runs as if there were none.
-x-suite-env: &suite-env
+# What scout reads from it: the GPU broker's ARGUS_GPU_BROKER_URL and ARGUS_GPU_BROKER_TOKEN, the suite-wide service
+# URLs (ARGUS_XTTS_URL, ARGUS_TTS_URL, ARGUS_MASK_URL) for a services.echo or mask channel that leaves its url out,
+# and any secret scout.yaml names by variable (token_env, api_key_env, auth_env). Anything set in config/.env or the
+# environment still wins.
+#
+# A separate file because a missing bind source fails under podman, which the quickstart supports; Docker would create
+# an empty directory instead. Rootless Docker, rootless podman and user-namespace remapping show the root-owned file
+# as nobody's, so argus-cortex ignores it there with a warning: put the values in config/.env instead.
+x-suite-dir: &suite-dir
   type: bind
-  source: "${ARGUS_SUITE_ENV:-${HOME}/.config/argus/suite.env}"
-  target: /etc/argus/suite.env
+  source: /etc/argus
+  target: /etc/argus
   read_only: true
   bind: {create_host_path: false}
 
 services:
   scout:
     volumes:
-      - *suite-env
+      - *suite-dir
+    group_add: ["8120"]
   first-brief:
     volumes:
-      - *suite-env
+      - *suite-dir
+    group_add: ["8120"]

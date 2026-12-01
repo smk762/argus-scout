@@ -296,8 +296,9 @@ services:
   per-service setting would let scout skip the queue its siblings wait in.
 - **Where they live.** They are the same for every argus service on the host, so they can be written once in the
   suite settings file, `~/.config/argus/suite.env` (mode 600; `python -m argus_cortex.settings --init` creates it),
-  instead of each service's `.env`. The environment, and the `.env` beside `scout.yaml`, still win. In the
-  quickstart, [`compose.suite.yaml`](../deploy/quickstart/compose.suite.yaml) mounts it.
+  instead of each service's `.env`. The environment, and the `.env` beside `scout.yaml`, still win. In a
+  container the file is `/etc/argus/suite.env` (root-owned, group-readable); in the quickstart,
+  [`compose.suite.yaml`](../deploy/quickstart/compose.suite.yaml) mounts its directory.
 - **The manifest.** With the broker, scout registers [`gpu-tenant.yaml`](../gpu-tenant.yaml) on its first lease.
   argus-cortex finds it in the working directory or at `/app/gpu-tenant.yaml`, where the container image ships it.
   Its figures match the defaults above, and a test fails if they drift.
