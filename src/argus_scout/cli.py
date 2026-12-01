@@ -318,7 +318,7 @@ def analyze(
             tariff_hits = await evaluate_tariff(
                 ruleset.rules, client, tariff.get(), now, tz=config.schedule.tz, state=state, tariff_error=tariff.error
             )
-            return hits.merge(tariff_hits)
+            return hits.merge(tariff_hits).settle(ruleset.rules, now, state=state)
 
         hits = asyncio.run(run())
         report = engine.run_cycle(hits)

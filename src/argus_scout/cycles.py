@@ -272,6 +272,7 @@ class AnalysisCycle:
                 ruleset.rules, self.client, tariff, now, tz=self.tz, state=self.state, tariff_error=self.tariff.error
             )
         )
+        hits = hits.settle(ruleset.rules, now, state=self.state)
         report = self.engine.run_cycle(hits)
         self.evaluation = hits
         if report.unknown:
