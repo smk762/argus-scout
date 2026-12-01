@@ -179,6 +179,26 @@ def test_empty_config_is_all_defaults(write_file):
     assert config.store.path.name == "scout.db"
 
 
+def test_a_secret_only_in_the_suite_file_resolves_as_cortex_auth_sees_it(tmp_path, monkeypatch):
+    """The suite file is the last place a secret is looked for, the same lookup argus-cortex's bearer auth makes:
+    otherwise a server token kept only there opens the write routes while the push route answers 503."""
+    from argus_cortex import settings
+
+    suite = tmp_path / "suite.env"
+    suite.write_text("SCOUT_SUITE_TOKEN=from-suite\nSCOUT_BOTH=from-suite\n")
+    suite.chmod(0o600)
+    monkeypatch.setenv("ARGUS_ENV_FILE", str(suite))
+    monkeypatch.setenv("SCOUT_BOTH", "from-environment")
+    monkeypatch.delenv("SCOUT_SUITE_TOKEN", raising=False)
+
+    assert resolve_secret("SCOUT_SUITE_TOKEN").get_secret_value() == "from-suite"
+    assert resolve_secret("SCOUT_BOTH").get_secret_value() == "from-environment"  # the environment wins
+    assert resolve_secret("SCOUT_SUITE_TOKEN", environ={}) is None  # an explicit mapping is read alone
+
+    for name in ("SCOUT_SUITE_TOKEN", "SCOUT_BOTH"):  # what the write routes' bearer check compares against
+        assert resolve_secret(name).get_secret_value() == settings.get(name)
+
+
 def test_secrets_resolve_from_dotenv_and_never_appear(write_file, unset_env, monkeypatch):
     unset_env("SCOUT_API_TOKEN", "SCOUT_LLM_KEY", "SCOUT_ALREADY_SET")
     monkeypatch.setenv("SCOUT_ALREADY_SET", "from-environment")

@@ -166,10 +166,17 @@ def test_quickstart_labels_scout_for_the_suite_directory():
 
 
 def test_the_suite_file_mount_is_opt_in_and_read_only():
+    """argus-cortex ADR-0009: the directory /etc/argus, read-only, with group 8120 (cortex's SUITE_GID), in an
+    override, because a missing bind source fails under podman."""
+    from argus_cortex.settings import SUITE_GID, SYSTEM_SUITE_FILE
+
     main = (QUICKSTART / "compose.yaml").read_text()
-    assert "/etc/argus/suite.env" not in main, "a host without a suite file must still start"
+    assert "/etc/argus" not in main, "a host without a suite file must still start"
     override = yaml.safe_load((QUICKSTART / "compose.suite.yaml").read_text())
+    suite_dir = str(Path(SYSTEM_SUITE_FILE).parent)
     for name in ("scout", "first-brief"):
         (mount,) = override["services"][name]["volumes"]
-        assert mount["target"] == "/etc/argus/suite.env" and mount["read_only"] is True
+        assert mount["source"] == mount["target"] == suite_dir, "the directory, so a rotated file reaches the container"
+        assert mount["read_only"] is True
         assert mount["bind"] == {"create_host_path": False}
+        assert override["services"][name]["group_add"] == [str(SUITE_GID)]
