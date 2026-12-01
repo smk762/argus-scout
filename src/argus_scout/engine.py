@@ -56,7 +56,7 @@ from argus_scout.approvals import StandingApprovals, guardrail_block
 from argus_scout.recommendations import Recommendation, Status
 from argus_scout.severity import Severity, rank
 from argus_scout.signals import Evaluation, SignalHit, further, peak_words
-from argus_scout.store.base import Store, StoreConflict
+from argus_scout.store.base import Store, StoreConflict, Verification
 
 log = structlog.get_logger()
 
@@ -93,6 +93,9 @@ class CycleReport:
     """Hits not raised because their key's proposal retired as cleared within the rule's ``cooldown``."""
     unknown: dict[str, str] = field(default_factory=dict)
     """Rules that couldn't be evaluated this cycle, and why. Unknown, not clear."""
+    verdicts: list[Verification] = field(default_factory=list)
+    """Deployed recommendations whose watch was decided this cycle (filled by the analysis cycle's
+    :class:`~argus_scout.verify.Verifier`, never by the engine)."""
 
     @property
     def changed(self) -> bool:
@@ -113,6 +116,8 @@ class CycleReport:
             out.append(f"suppressed (previously rejected) {hit.title}")
         for hit in self.cooling:
             out.append(f"cooling (cleared recently) {hit.title}")
+        for v in self.verdicts:
+            out.append(f"checked after deploy {v.rec_id}: {v.verdict} ({v.detail})")
         for rule, error in sorted(self.unknown.items()):
             out.append(f"unknown {rule}: {error}")
         return out

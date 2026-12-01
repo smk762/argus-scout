@@ -42,6 +42,7 @@ from argus_scout.budget import DailyBudget
 from argus_scout.scheduler import Clock, Scheduler, utc_now
 from argus_scout.store.base import Store
 from argus_scout.tariff import TariffFile, current_period, next_period_change
+from argus_scout.verify import VERDICTS
 
 if TYPE_CHECKING:
     from argus_scout.cycles import AnalysisCycle
@@ -140,7 +141,15 @@ class ScoutCollector(Collector):
         inbox = GaugeMetricFamily(
             f"{PREFIX}_inbox_open_events", "Open (unacked, unexpired) status events.", labels=["severity"]
         )
+        verifications = CounterMetricFamily(
+            f"{PREFIX}_verifications",
+            "Deployed recommendations checked afterwards, by verdict (verified, not_fixed, inconclusive).",
+            labels=["verdict"],
+        )
         if self.store is not None:
+            counts = self.store.verification_counts()
+            for verdict in VERDICTS:
+                verifications.add_metric([verdict], counts.get(verdict, 0))
             for status, n in self.store.recommendation_counts().items():
                 recs.add_metric([status.value], n)
             for source, n in self.store.approval_counts().items():
@@ -150,6 +159,7 @@ class ScoutCollector(Collector):
         yield recs
         yield approvals
         yield inbox
+        yield verifications
 
     def _deliveries(self) -> Iterator[Metric]:
         deliveries = CounterMetricFamily(

@@ -25,7 +25,7 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +46,7 @@ from argus_scout.store.base import (
     StaleRecommendation,
     Transition,
     Unchecked,
+    Verification,
 )
 
 log = structlog.get_logger()
@@ -190,6 +191,25 @@ MIGRATIONS: tuple[str, ...] = (
         rec_id   TEXT PRIMARY KEY REFERENCES recommendations (id) ON DELETE CASCADE,
         revision INTEGER NOT NULL
     );
+    """,
+    # 10: whether a deployed recommendation's signal cleared (argus_scout.verify): the watch window, the unknown
+    # time within it, and the verdict, written once. A side table, so the recommendation's own row (and revision)
+    # never changes for it.
+    """
+    CREATE TABLE IF NOT EXISTS recommendation_verifications (
+        rec_id     TEXT PRIMARY KEY REFERENCES recommendations (id) ON DELETE CASCADE,
+        started_at TEXT NOT NULL,
+        window_s   REAL NOT NULL,
+        checked_at TEXT NOT NULL,
+        unknown_s  REAL NOT NULL DEFAULT 0,
+        verdict    TEXT,
+        decided_at TEXT,
+        value      REAL,
+        peak       REAL,
+        detail     TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS recommendation_verifications_decided
+        ON recommendation_verifications (decided_at) WHERE verdict IS NOT NULL;
     """,
 )
 
@@ -921,6 +941,68 @@ class SqliteStore:
                    ON CONFLICT (day, kind) DO UPDATE SET used = MAX(used, excluded.used)""",
                 [(day, str(kind), max(0, int(n))) for kind, n in counts.items()],
             )
+
+    # -- verification after deploy ---------------------------------------------------------
+    @staticmethod
+    def _verification(r: sqlite3.Row) -> Verification:
+        return Verification(
+            rec_id=r["rec_id"],
+            started_at=_dt(r["started_at"]),  # type: ignore[arg-type]
+            window=timedelta(seconds=r["window_s"]),
+            checked_at=_dt(r["checked_at"]),  # type: ignore[arg-type]
+            unknown=timedelta(seconds=r["unknown_s"]),
+            verdict=r["verdict"],
+            decided_at=_dt(r["decided_at"]),
+            value=r["value"],
+            peak=r["peak"],
+            detail=r["detail"],
+        )
+
+    def get_verification(self, rec_id: str) -> Verification | None:
+        rows = self._query("SELECT * FROM recommendation_verifications WHERE rec_id = ?", (rec_id,))
+        return self._verification(rows[0]) if rows else None
+
+    def save_verification(self, verification: Verification) -> bool:
+        """Insert or update the watch; a stored verdict is final, so a row that has one is never written again."""
+        v = verification
+        with self._tx() as conn:
+            cur = conn.execute(
+                """INSERT INTO recommendation_verifications
+                       (rec_id, started_at, window_s, checked_at, unknown_s, verdict, decided_at, value, peak, detail)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT (rec_id) DO UPDATE SET
+                       checked_at = excluded.checked_at, unknown_s = excluded.unknown_s,
+                       verdict = excluded.verdict, decided_at = excluded.decided_at,
+                       value = excluded.value, peak = excluded.peak, detail = excluded.detail
+                   WHERE recommendation_verifications.verdict IS NULL""",
+                (
+                    v.rec_id,
+                    _ts(v.started_at),
+                    v.window.total_seconds(),
+                    _ts(v.checked_at),
+                    v.unknown.total_seconds(),
+                    v.verdict,
+                    _ts(v.decided_at),
+                    v.value,
+                    v.peak,
+                    v.detail,
+                ),
+            )
+            return cur.rowcount > 0
+
+    def verifications_since(self, since: datetime, limit: int = 50) -> list[Verification]:
+        rows = self._query(
+            "SELECT * FROM recommendation_verifications WHERE verdict IS NOT NULL AND decided_at > ?"
+            " ORDER BY decided_at DESC, rec_id LIMIT ?",
+            (_ts(since), limit),
+        )
+        return [self._verification(r) for r in rows]
+
+    def verification_counts(self) -> dict[str, int]:
+        rows = self._query(
+            "SELECT verdict, COUNT(*) AS n FROM recommendation_verifications WHERE verdict IS NOT NULL GROUP BY verdict"
+        )
+        return {r["verdict"]: r["n"] for r in rows}
 
     # -- counts (read at scrape time by /metrics) ----------------------------------------
     def recommendation_counts(self) -> dict[Status, int]:
