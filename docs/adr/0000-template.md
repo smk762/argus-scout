@@ -11,7 +11,9 @@ tags: []
 
 Copy this file to `NNNN-kebab-title.md` with the next free number, fill it in, delete these instructions, and add a
 row to [the index](README.md). One decision per file, about a page. A decision too big for a page is several
-decisions. See argus-cortex [ADR-0001](https://github.com/smk762/argus-cortex/blob/dev/docs/adr/0001-record-architecture-decisions.md) for the rules.
+decisions. See the suite's
+[ADR-0001](https://github.com/smk762/argus-cortex/blob/dev/docs/adr/0001-record-architecture-decisions.md) for
+the rules.
 
 ## Context and problem
 
