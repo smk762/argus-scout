@@ -22,6 +22,7 @@ one entry; the other sources still load. Scout refuses to start only on a broken
 from __future__ import annotations
 
 import inspect
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from importlib.metadata import EntryPoint, entry_points
@@ -149,13 +150,24 @@ def _format(exc: ValidationError) -> str:
     return "; ".join(parts)
 
 
+MAX_POLL_INTERVAL = 366 * 86400.0
+"""The longest poll interval a plugin may ask for: a year (and a day), far inside what a date can hold."""
+
+
 def _check_bound(name: str, plugin: Source, cfg: Any) -> None:
     """What the rest of scout reads from a plugin's validated config without guarding: its ``name`` and, for a
     poller, a usable ``interval``. Checked here so a bad plugin model fails its own entry, not server startup."""
     if getattr(cfg, "name", None) != name:
         raise TypeError(f"the plugin's config model must keep name {name!r} (got {getattr(cfg, 'name', None)!r})")
+    # A missing or None interval is the scheduler's default (``PollJob.interval``); anything else must be a finite
+    # positive number of seconds the scheduler can add to a date (``inf`` or ``1e20`` would overflow it at runtime).
     interval = getattr(cfg, "interval", None)
-    usable = not isinstance(interval, bool) and isinstance(interval, int | float) and interval > 0
+    usable = (
+        not isinstance(interval, bool)
+        and isinstance(interval, int | float)
+        and math.isfinite(interval)
+        and 0 < interval <= MAX_POLL_INTERVAL
+    )
     if isinstance(plugin, PollingSource) and interval is not None and not usable:
         raise TypeError(f"interval must be a positive number of seconds, got {interval!r}")
 

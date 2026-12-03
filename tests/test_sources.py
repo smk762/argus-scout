@@ -502,3 +502,23 @@ def test_json_poll_maps_a_feeds_spoken_sentence_onto_speech():
     plain = JsonPollSource(kind="json_poll", name="env", url="http://feed.lan/status", items="items")
     [event] = map_response(plain, {"items": [{"summary": "s", "speech": "Said aloud"}]}).events
     assert event.speech == "Said aloud"
+
+
+@pytest.mark.parametrize("interval", [float("inf"), float("nan"), 1e20, -5, 0, True, "soon"])
+def test_a_poller_interval_the_scheduler_cannot_use_fails_its_entry(plugin_module, interval):
+    import importlib
+    from types import SimpleNamespace
+
+    pigeon = importlib.import_module(plugin_module).Pigeon()
+    with pytest.raises(TypeError, match="interval must be a positive number"):
+        registry_module._check_bound("p", pigeon, SimpleNamespace(name="p", interval=interval))
+
+
+@pytest.mark.parametrize("interval", [None, 30, 0.5, 86400.0])
+def test_a_poller_interval_that_is_missing_or_usable_passes(plugin_module, interval):
+    import importlib
+    from types import SimpleNamespace
+
+    pigeon = importlib.import_module(plugin_module).Pigeon()
+    registry_module._check_bound("p", pigeon, SimpleNamespace(name="p", interval=interval))  # None: the default
+    registry_module._check_bound("p", pigeon, SimpleNamespace(name="p"))
