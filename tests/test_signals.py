@@ -387,3 +387,9 @@ def test_held_peak_wording_follows_the_rule_direction(op, threshold, escalate, n
 def test_peak_is_a_numeric_placeholder():
     assert template_fields("{peak:.1f}", {"peak"}) == ["peak"]
     assert render("{peak:.1f}", {"peak": 91.04}, {"peak"}) == "91.0"
+
+
+def test_unknown_top_level_keys_of_mixed_types_are_an_error_not_a_crash():
+    ruleset = parse_rules({"rules": [], 1: "x", "foo": "y", None: "z"})
+    assert ruleset.file_error is None
+    assert any("unknown top-level keys ignored: 1, None, foo" in e for e in ruleset.errors)
