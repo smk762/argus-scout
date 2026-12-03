@@ -149,3 +149,30 @@ def test_event_needs_source_and_summary():
         StatusEvent.from_dict({"summary": "x"})
     with pytest.raises(ValueError, match="summary"):
         StatusEvent.from_dict({"source": "x"})
+
+
+@pytest.mark.parametrize("value", ["22:00+02:00", "22:00Z"])
+def test_a_window_time_with_an_offset_is_refused_at_load(value, write_file):
+    with pytest.raises(ValueError, match="offset"):
+        Window(value, "07:00")
+    policy = PolicyFile(write_file("hb.yaml", f"quiet_hours:\n  start: '{value}'\n  end: '07:00'\n")).get()
+    assert not policy.file_loaded and policy.file_error
+
+
+def test_a_partial_window_override_keeps_the_other_bound():
+    base = HeartbeatPolicy(rest_hours=Window("01:00", "06:00"), quiet_hours=Window("22:00", "07:00"))
+    policy = apply_overrides(base, {"rest_hours": {"start": "02:00"}, "quiet_hours": {"end": "08:00"}})
+    assert (policy.rest_hours.start, policy.rest_hours.end) == ("02:00", "06:00")
+    assert (policy.quiet_hours.start, policy.quiet_hours.end) == ("22:00", "08:00")
+    assert not apply_overrides(base, {"rest_hours": {"end": None}}).rest_hours.enabled  # an explicit null disables
+
+
+def test_a_bad_number_keeps_the_base_value_and_the_other_overrides():
+    data = {
+        "report": {"max_items": "ten", "min_severity": "warning"},
+        "reannounce": {"warning": "soon", "critical": [1], "notice": 600},
+        "voice": {"on_change_only": False},
+    }
+    policy = apply_overrides(HeartbeatPolicy(), data)
+    assert policy.report_max_items == 4 and policy.report_min_severity == "warning"
+    assert policy.reannounce_after == {"notice": 600} and policy.voice_on_change_only is False
