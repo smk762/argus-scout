@@ -1123,7 +1123,9 @@ class Narrator:
         merged into the stored meta last (the status cycle passes the report's ``speakable`` this way)."""
         draft = await self.compose(kind, groups=groups, use_llm=use_llm, write_memory=not dry_run)
         draft.meta["trigger"] = trigger
-        if "checked" in KIND_SECTIONS.get(kind, tuple(SECTIONS)):  # where the next report of this kind picks the verdicts up
+        if "checked" in KIND_SECTIONS.get(
+            kind, tuple(SECTIONS)
+        ):  # where the next report of this kind picks the verdicts up
             draft.meta["checked_until"] = draft.at.astimezone(UTC).isoformat()
         draft.meta |= meta or {}
         at = self.clock()

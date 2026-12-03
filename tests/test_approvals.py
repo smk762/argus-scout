@@ -112,7 +112,9 @@ def test_bad_rules_skipped_others_kept(standing):
 
 
 def test_file_rule_title_exact_narrows_the_rule(standing):
-    approvals = standing("rules:\n  - id: one-title\n    analyzer: power\n    title_exact: Defer NAS scrub to off-peak\n")
+    approvals = standing(
+        "rules:\n  - id: one-title\n    analyzer: power\n    title_exact: Defer NAS scrub to off-peak\n"
+    )
     assert approvals.rules()[0].title_exact == "Defer NAS scrub to off-peak"
     assert approvals.apply(rec("defer nas scrub to OFF-PEAK")) is not None
     assert approvals.apply(rec("Defer Plex transcodes to off-peak")) is None
