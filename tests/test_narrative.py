@@ -637,3 +637,12 @@ async def test_prompt_and_template_show_rates_in_the_common_unit(store, tmp_path
     assert f"all period now, {shown}, all day." in gen.prompts[0].user
     assert f"Energy: all period now, {shown}, all day." in report.text
     assert "minor units" not in gen.prompts[0].user + report.text
+
+
+def test_notes_stop_at_the_first_that_overflows_their_cap():
+    from argus_scout.narrative import Line
+
+    lines = [Line("notes", "a" * 40, 6, "important"), Line("notes", "b" * 5, 6, "minor"), Line("open", "x", 1)]
+    sel = select_lines(lines, 10_000, notes_chars=20)
+    assert [ln.ref for ln in sel.lines if ln.section == "notes"] == []  # never the minor note without the first
+    assert sel.omitted == {"notes": 2} and [ln.text for ln in sel.lines] == ["x"]

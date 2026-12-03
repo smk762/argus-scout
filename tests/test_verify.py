@@ -300,6 +300,23 @@ async def test_a_briefing_reports_verdicts_since_the_last_one_of_its_kind(store,
     assert "[verified]" in evening.text  # each kind reports what it hasn't yet
 
 
+async def test_a_verdict_decided_while_a_briefing_is_composed_is_in_the_next_one(store, clock):
+    rec = deployed(store, clock)
+    verifier = Verifier(store, clock=clock)
+
+    class SlowModel(FakeGenerator):
+        async def generate(self, prompt, *, max_tokens, kind="llm_calls"):
+            clock.advance(minutes=15)  # the model call takes a while, and the watch decides meanwhile
+            verifier.run(answered(hit()), RULES)
+            return await super().generate(prompt, max_tokens=max_tokens, kind=kind)
+
+    first = await narrator(store, SlowModel(), clock=clock).report("morning")
+    assert first.meta["facts"]["checked"] == []  # gathered before the verdict
+    clock.advance(hours=1)
+    second = await narrator(store, clock=clock).report("morning", use_llm=False)
+    assert second.meta["facts"]["checked"] == [f"check:{rec.id}"]
+
+
 SIGNALS = """
 rules:
   - name: disk-filling
