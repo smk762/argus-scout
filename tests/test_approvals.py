@@ -111,6 +111,18 @@ def test_bad_rules_skipped_others_kept(standing):
     assert [r.rule_id for r in approvals.rules()] == ["ok"]
 
 
+def test_file_rule_title_exact_narrows_the_rule(standing):
+    approvals = standing("rules:\n  - id: one-title\n    analyzer: power\n    title_exact: Defer NAS scrub to off-peak\n")
+    assert approvals.rules()[0].title_exact == "Defer NAS scrub to off-peak"
+    assert approvals.apply(rec("defer nas scrub to OFF-PEAK")) is not None
+    assert approvals.apply(rec("Defer Plex transcodes to off-peak")) is None
+
+
+def test_a_dumped_rule_pasted_into_the_file_keeps_its_id(standing):
+    approvals = standing("rules:\n  - rule_id: from-the-api\n    analyzer: power\n")
+    assert [r.rule_id for r in approvals.rules()] == ["from-the-api"]
+
+
 def test_file_reloads_on_change(standing, write_file):
     approvals = standing()
     assert [r.rule_id for r in approvals.rules()] == ["evening-shift"]
