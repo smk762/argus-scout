@@ -45,6 +45,21 @@ def parse_dt(value: Any) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
+TRUE_WORDS = frozenset({"true", "yes", "on", "1"})
+FALSE_WORDS = frozenset({"false", "no", "off", "0", ""})
+
+
+def flag(value: Any, default: bool) -> bool:
+    """A yes/no field read leniently: ``"false"``, ``"0"``, ``"no"`` and ``"off"`` are False, not truthy text.
+    ``None`` or unrecognised text is ``default``. (:func:`argus_scout.inbox.parse_envelope` is the strict one.)"""
+    if value is None:
+        return default
+    if isinstance(value, str):
+        word = value.strip().lower()
+        return True if word in TRUE_WORDS else False if word in FALSE_WORDS else default
+    return bool(value)
+
+
 @dataclass
 class StatusEvent:
     """One normalised status update."""
@@ -87,10 +102,10 @@ class StatusEvent:
             generated_at=parse_dt(raw.get("generated_at")) or datetime.now(UTC),
             summary=summary[:SUMMARY_MAX],
             body_md=str(raw.get("body_md") or ""),
-            speakable=bool(raw.get("speakable", True)),
+            speakable=flag(raw.get("speakable"), True),
             speech=clean_speech(raw.get("speech")),
-            requires_ack=bool(raw.get("requires_ack", False)),
-            quiet_exempt=bool(raw.get("quiet_exempt", False)),
+            requires_ack=flag(raw.get("requires_ack"), False),
+            quiet_exempt=flag(raw.get("quiet_exempt"), False),
             expires_at=parse_dt(raw.get("expires_at")),
             link=raw.get("link") or None,
             schema_version=int(raw.get("schema_version") or SCHEMA_VERSION),
