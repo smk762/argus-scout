@@ -413,6 +413,40 @@ async def test_concurrent_snapcast_plays_queue_and_leave_the_settings_as_they_we
     assert not rpc.overlapped  # never two writers in the FIFO at once
 
 
+async def test_a_cancelled_play_holds_the_lock_until_its_writer_thread_stops(tmp_path, monkeypatch):
+    import threading
+
+    state = {"writers": 0, "overlapped": False}
+    entered = threading.Event()
+
+    def fake_play(cfg, data, duration, stop=None):
+        state["writers"] += 1
+        state["overlapped"] |= state["writers"] > 1
+        entered.set()
+        while not stop.is_set():  # a long write, until told to stop
+            time.sleep(0.01)
+        time.sleep(0.1)  # the next poll notices the stop and closes the FIFO
+        state["writers"] -= 1
+        return time.monotonic() - duration
+
+    monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
+    channel = SnapcastChannel(snap_cfg(tmp_path / "x.fifo", restore_delay=0))
+    first = asyncio.create_task(channel.play(speech(), message()))
+    await asyncio.to_thread(entered.wait, 2)
+    entered.clear()
+    second = asyncio.create_task(channel.play(speech(), message()))
+    await asyncio.sleep(0)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert state["writers"] == 0  # the cancelled play's writer finished before the play returned
+    await asyncio.to_thread(entered.wait, 2)
+    second.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await second
+    assert not state["overlapped"]
+
+
 async def test_snapcast_rpc_errors_and_timeouts_are_bounded():
     async with FakeSnapserver(fail={"Server.GetStatus"}) as snap:
         with pytest.raises(ChannelError, match="Server.GetStatus.*nope"):
