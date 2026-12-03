@@ -846,3 +846,75 @@ def test_text_clean_drops_format_characters_without_splitting_words():
     family = "\U0001f468\u200d\U0001f469"
     assert clean("co\u00adoperate \u202eabc\u202c x\u200by") == "cooperate abc xy"
     assert clean(f"{family} a\rb\tc\x00d\r\ne") == f"{family} a b    cd\ne"
+
+
+# --- dispatcher robustness (audit packs) ---------------------------------------------------------------------
+
+
+class _Boom:
+    def __getattr__(self, name):
+        def fail(*a, **kw):
+            raise RuntimeError("store hiccup")
+
+        return fail
+
+
+class _RaisingGates:
+    def voice(self, message, now):
+        raise RuntimeError("policy exploded")
+
+
+@pytest.mark.parametrize("broken", ["gates", "budget"])
+async def test_a_raising_gate_or_budget_holds_voice_and_text_still_goes(broken):
+    text, speaker = Recorder(), Speaker()
+    kw = {"gates": _RaisingGates(), "budget": None} if broken == "gates" else {"gates": OpenGates(), "budget": _Boom()}
+    dispatcher = Dispatcher([bound(text, "log"), bound(speaker, "kitchen")], synthesiser=FakeSynth(), **kw)
+    result = await dispatcher.deliver(Delivery.from_report(report()))
+    assert result.sent == ["log"]
+    assert result.get("kitchen").status == "suppressed" and not speaker.played
+    assert dispatcher._inflight == {}
+
+
+async def test_no_synthesiser_charges_no_tts_unit():
+    from argus_scout.budget import DailyBudget
+
+    budget = DailyBudget({"tts": 5, "speak": 5})
+    dispatcher = Dispatcher(
+        [bound(Recorder(), "log"), bound(Speaker(), "kitchen")],
+        synthesiser=NullSynthesiser(),
+        gates=OpenGates(),
+        budget=budget,
+    )
+    result = await dispatcher.deliver(Delivery.from_report(report()))
+    assert result.get("kitchen").detail == "no speech synthesiser"
+    assert budget.used("tts") == 0
+
+
+async def test_an_overlapping_forced_delivery_keeps_the_other_ones_claim():
+    gates: list[asyncio.Event] = []
+
+    class Slow(Recorder):
+        async def deliver(self, message):
+            self.got.append(message)
+            gate = asyncio.Event()
+            gates.append(gate)
+            await gate.wait()
+            return DeliveryResult(ok=True)
+
+    channel = Slow()
+    dispatcher = Dispatcher([bound(channel, "log")], gates=OpenGates())
+    message = Delivery.from_report(report())
+    first = asyncio.create_task(dispatcher.deliver(message))
+    forced = asyncio.create_task(dispatcher.deliver(message, force=True))
+    for _ in range(50):
+        if len(gates) == 2:
+            break
+        await asyncio.sleep(0)
+    assert len(gates) == 2
+    gates[0].set()
+    await first  # the first delivery is done; the forced one is still sending
+    again = await dispatcher.deliver(message)
+    assert again.get("log").status == "duplicate" and len(channel.got) == 2
+    gates[1].set()
+    await forced
+    assert dispatcher._inflight == {}
