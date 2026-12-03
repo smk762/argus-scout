@@ -75,6 +75,19 @@ def make_app(store, tmp_path, *, tariff: Path | None = EXAMPLES / "tariff.yaml")
     return create_app(config, store=store, budget=budget, sources=Sources(), clock=lambda: NOW, run_scheduler=False)
 
 
+def test_tariff_countdown_is_elapsed_time_across_a_dst_change(store, tmp_path):
+    # Europe/London springs forward at 01:00 GMT on 2026-03-29: from 22:00 GMT the day before, solar_soak's 10:00
+    # BST start is 11 hours away, not the 12 a wall-clock difference gives.
+    config = parse_config(
+        {"files": {"tariff": str(EXAMPLES / "tariff.yaml")}, "schedule": {"timezone": "Europe/London"}}, tmp_path
+    )
+    at = datetime(2026, 3, 28, 22, 0, tzinfo=UTC)
+    app = create_app(config, store=store, sources=Sources(), clock=lambda: at, run_scheduler=False)
+    m = scrape(app)
+    assert m["scout_tariff_period"] == {(("period", "off_peak"), ("plan", "time_of_use")): 1}
+    assert m["scout_tariff_next_change_seconds"] == {(("next_period", "solar_soak"),): 11 * 3600}
+
+
 def test_metrics_families_from_a_seeded_store(store, tmp_path):
     m = scrape(make_app(store, tmp_path))
 
