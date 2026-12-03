@@ -120,7 +120,7 @@ def type_name(tp: Any, links: dict[type, tuple[str, str]], metadata: list[Any] |
             # The sources/channels unions: built-in kinds plus plugins.
             kinds = [get_args(a)[0] if get_origin(a) is Annotated else a for a in members]
             if all(k in links for k in kinds):
-                return " or ".join(type_name(k, links) for k in kinds)
+                members = kinds
         text = " or ".join(type_name(a, links) for a in members)
         return f"{text} or null" if type(None) in args else text
     if origin is Literal:
