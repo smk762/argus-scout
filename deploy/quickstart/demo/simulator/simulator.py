@@ -169,7 +169,8 @@ def handler_for(house: House) -> type[BaseHTTPRequestHandler]:
             self._send(200, f"{house.scenario}\n")
 
         def log_message(self, fmt: str, *args) -> None:
-            if not self.path.startswith("/metrics"):
+            # A malformed request line is refused before http.server sets ``path``.
+            if not getattr(self, "path", "").startswith("/metrics"):
                 super().log_message(fmt, *args)
 
     return Handler
