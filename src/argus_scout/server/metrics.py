@@ -35,12 +35,13 @@ from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 import structlog
+from argus_cortex import utc_now
 from prometheus_client import CollectorRegistry
 from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily, Metric
 from prometheus_client.registry import Collector
 
 from argus_scout.budget import DailyBudget
-from argus_scout.scheduler import Clock, Scheduler, utc_now
+from argus_scout.scheduler import Clock, Scheduler
 from argus_scout.store.base import Store
 from argus_scout.tariff import TariffFile, current_period, next_period_change
 from argus_scout.verify import VERDICTS

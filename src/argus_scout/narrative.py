@@ -56,6 +56,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from zoneinfo import ZoneInfo
 
 import structlog
+from argus_cortex import utc_now
 
 from argus_scout.budget import DailyBudget
 from argus_scout.config import ScoutConfig, SuiteStatusSource, resolve_max_tokens
@@ -76,7 +77,7 @@ from argus_scout.llm import (
 from argus_scout.memory import Memory, MemoryPathError, Note, render_rejection
 from argus_scout.persona import DEFAULT_PERSONA, Persona, PersonaFile
 from argus_scout.recommendations import Recommendation, Status
-from argus_scout.scheduler import Clock, utc_now
+from argus_scout.scheduler import Clock
 from argus_scout.severity import Severity, rank
 from argus_scout.sources.base import SourceError
 from argus_scout.store.base import Report, Store, Verification

@@ -31,6 +31,7 @@ from typing import Protocol
 from zoneinfo import ZoneInfo
 
 import structlog
+from argus_cortex import utc_now
 
 from argus_scout.budget import DailyBudget
 from argus_scout.channels.base import (
@@ -42,7 +43,7 @@ from argus_scout.channels.base import (
 )
 from argus_scout.channels.registry import BoundChannel
 from argus_scout.heartbeat import HeartbeatPolicy, PolicyFile, broadcast_gate, voice_gate
-from argus_scout.scheduler import Clock, utc_now
+from argus_scout.scheduler import Clock
 from argus_scout.severity import rank
 from argus_scout.store.base import Store
 

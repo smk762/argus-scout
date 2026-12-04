@@ -18,10 +18,12 @@ comparison), never by naming the status: ``tests/test_approvals.py`` walks the s
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from enum import StrEnum
 from typing import Any, Literal
 from uuid import uuid4
+
+from argus_cortex import utc_now
 
 from argus_scout.events import parse_dt
 from argus_scout.severity import Severity
@@ -59,10 +61,6 @@ mention of the status, outside this module."""
 ApprovalSource = Literal["manual", "standing"]
 
 
-def _now() -> datetime:
-    return datetime.now(UTC)
-
-
 @dataclass
 class Recommendation:
     """One proposal from an analyzer."""
@@ -78,8 +76,8 @@ class Recommendation:
     evidence: list[str] = field(default_factory=list)
     # Highest severity of the signals behind this proposal.
     severity: Severity = Severity.INFO
-    created_at: datetime = field(default_factory=_now)
-    updated_at: datetime = field(default_factory=_now)
+    created_at: datetime = field(default_factory=utc_now)
+    updated_at: datetime = field(default_factory=utc_now)
     rejection_reason: str = ""
     # Approval audit trail: who approved it, and under which standing rule.
     approval_source: ApprovalSource | None = None
@@ -107,7 +105,7 @@ class Recommendation:
         if new_status not in TRANSITIONS[self.status]:
             return False
         self.status = new_status
-        self.updated_at = now or _now()
+        self.updated_at = now or utc_now()
         return True
 
     def approve(self, *, rule_id: str | None = None, now: datetime | None = None) -> bool:
@@ -155,8 +153,8 @@ class Recommendation:
             analyzer=str(raw.get("analyzer") or ""),
             evidence=[str(e) for e in raw.get("evidence") or []],
             severity=Severity(raw.get("severity") or Severity.INFO),
-            created_at=parse_dt(raw.get("created_at")) or _now(),
-            updated_at=parse_dt(raw.get("updated_at")) or _now(),
+            created_at=parse_dt(raw.get("created_at")) or utc_now(),
+            updated_at=parse_dt(raw.get("updated_at")) or utc_now(),
             rejection_reason=str(raw.get("rejection_reason") or ""),
             approval_source=approval_source if approval_source in ("manual", "standing") else None,
             approved_by_rule=raw.get("approved_by_rule") or None,
