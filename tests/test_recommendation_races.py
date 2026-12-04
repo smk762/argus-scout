@@ -95,8 +95,16 @@ def test_manual_decision_survives_a_concurrent_engine_refresh(engine, store, cli
 
     # Next cycle the engine sees the decision: an approved one is refreshed (wording kept), a rejected one stays.
     clock.advance(minutes=15)
-    engine.run_cycle(ran(hit(value=96.0)))
-    assert store.get_recommendation(rec.id).status is stored.status
+    again = engine.run_cycle(ran(hit(value=96.0)))
+    after = store.get_recommendation(rec.id)
+    assert after.status is stored.status
+    if verb == "approve":
+        assert [r.id for r in again.refreshed] == [rec.id]
+        assert (after.title, after.action, after.approval_source) == (stored.title, stored.action, "manual")
+        assert after.last_seen_at == clock()
+    else:
+        assert again.refreshed == [] and [h.key for h in again.suppressed] == [rec.key]
+        assert after.updated_at == stored.updated_at  # left as the person left it
 
 
 def test_manual_approval_survives_a_concurrent_engine_retire(engine, store, client, clock):
@@ -217,6 +225,7 @@ def test_store_refuses_a_stale_write_and_writes_nothing(plain):
     stored = plain.get_recommendation(rec.id)
     assert (stored.title, stored.status) == ("before", Status.APPROVED)
 
+    ghost = Recommendation(title="ghost")
     with pytest.raises(StaleRecommendation):
-        plain.save_recommendation(Recommendation(title="ghost"), expected_status=Status.PROPOSED)
-    assert plain.get_recommendation("ghost") is None
+        plain.save_recommendation(ghost, expected_status=Status.PROPOSED)
+    assert plain.get_recommendation(ghost.id) is None
