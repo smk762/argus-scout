@@ -48,9 +48,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 import structlog
+from argus_cortex import utc_now
 
 from argus_scout.approvals import StandingApprovals, guardrail_block
 from argus_scout.recommendations import Recommendation, Status
@@ -130,10 +131,6 @@ class CycleReport:
         )
 
 
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
 def _worst(hits: Iterable[SignalHit]) -> dict[str, SignalHit]:
     """One hit per key: the most severe (any evaluator may repeat a key)."""
     by_key: dict[str, SignalHit] = {}
@@ -152,7 +149,7 @@ class RecommendationEngine:
         store: Store,
         approvals: StandingApprovals | None,
         *,
-        clock: Callable[[], datetime] = _utc_now,
+        clock: Callable[[], datetime] = utc_now,
         clear_grace: timedelta = timedelta(hours=1),
         default_ttl: timedelta = timedelta(days=7),
     ) -> None:

@@ -21,6 +21,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from argus_cortex import utc_now
 from argus_cortex.service import build_info_collector, install_health
 from fastapi import FastAPI, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, generate_latest
@@ -34,7 +35,7 @@ from argus_scout.cycles import AnalysisCycle, Briefings, register_jobs
 from argus_scout.heartbeat import PolicyFile
 from argus_scout.inbox import Inbox
 from argus_scout.prometheus import PrometheusClient
-from argus_scout.scheduler import Clock, Scheduler, Sleep, utc_now
+from argus_scout.scheduler import Clock, Scheduler, Sleep
 from argus_scout.server.deps import get_runtime
 from argus_scout.server.guards import install_guards
 from argus_scout.server.metrics import ScoutCollector, build_registry

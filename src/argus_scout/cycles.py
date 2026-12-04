@@ -45,6 +45,7 @@ from datetime import datetime, tzinfo
 from zoneinfo import ZoneInfo
 
 import structlog
+from argus_cortex import utc_now
 
 from argus_scout.approvals import StandingApprovals
 from argus_scout.budget import DailyBudget, reset_manual, set_manual
@@ -58,7 +59,7 @@ from argus_scout.inbox import EventGroup, Inbox, InvalidEvent
 from argus_scout.narrative import TITLES, Narrator, build_narrator
 from argus_scout.prometheus import PrometheusClient
 from argus_scout.rules_file import SignalRulesFile
-from argus_scout.scheduler import Clock, DailyAt, Every, Scheduler, utc_now
+from argus_scout.scheduler import Clock, DailyAt, Every, Scheduler
 from argus_scout.severity import rank
 from argus_scout.signals import Evaluation, SignalState, evaluate
 from argus_scout.sources import BoundSource, Sources, build_sources

@@ -29,6 +29,7 @@ from typing import Protocol
 from zoneinfo import ZoneInfo
 
 import structlog
+from argus_cortex import utc_now
 
 from argus_scout.store.base import JobRun, Store
 
@@ -43,10 +44,6 @@ MAX_SLEEP = 60.0
 """The loop never sleeps longer than this, so a wall-clock jump (suspend, NTP step) is noticed promptly."""
 RUNNING_POLL = 1.0
 """While a job runs, the loop wakes this often, so the job's next slot (or retry) is computed soon after it ends."""
-
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 class Trigger(Protocol):
@@ -323,4 +320,4 @@ class Scheduler:
         ]
 
 
-__all__ = ["DailyAt", "Every", "Job", "JobState", "Scheduler", "Trigger", "utc_now"]
+__all__ = ["DailyAt", "Every", "Job", "JobState", "Scheduler", "Trigger"]

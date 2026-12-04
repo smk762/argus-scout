@@ -21,9 +21,10 @@ the rule's own hits do, through the engine, as for any key. Briefings report ver
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 import structlog
+from argus_cortex import utc_now
 
 from argus_scout.recommendations import CARRIED_OUT, Recommendation
 from argus_scout.severity import Severity, rank
@@ -59,10 +60,6 @@ def window_for(rule: RuleBase, severity: Severity) -> timedelta:
     return max(window, getattr(rule, "for_", timedelta(0)))
 
 
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
 def _worst(hits: Iterable[SignalHit]) -> dict[str, SignalHit]:
     by_key: dict[str, SignalHit] = {}
     for hit in hits:
@@ -75,7 +72,7 @@ def _worst(hits: Iterable[SignalHit]) -> dict[str, SignalHit]:
 class Verifier:
     """Watches deployed recommendations, one analysis cycle at a time. See the module docstring."""
 
-    def __init__(self, store: Store, *, clock: Callable[[], datetime] = _utc_now) -> None:
+    def __init__(self, store: Store, *, clock: Callable[[], datetime] = utc_now) -> None:
         self.store = store
         self.clock = clock
 

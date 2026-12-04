@@ -8,6 +8,8 @@ from a config, the way the server and the CLI both do.
 
 from __future__ import annotations
 
+from argus_cortex import utc_now
+
 from argus_scout.budget import DailyBudget
 from argus_scout.channels.base import (
     EVENT_KIND,
@@ -42,7 +44,7 @@ from argus_scout.channels.registry import (
 )
 from argus_scout.config import ScoutConfig
 from argus_scout.heartbeat import PolicyFile
-from argus_scout.scheduler import Clock, utc_now
+from argus_scout.scheduler import Clock
 from argus_scout.store.base import Store
 
 

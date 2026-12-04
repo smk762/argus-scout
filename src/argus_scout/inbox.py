@@ -31,6 +31,7 @@ from typing import Any
 from uuid import uuid4
 
 import structlog
+from argus_cortex import utc_now
 
 from argus_scout.events import (
     SCHEMA_VERSION,
@@ -252,7 +253,7 @@ class Inbox:
 
     def __init__(self, store: Store, *, clock: Callable[[], datetime] | None = None) -> None:
         self.store = store
-        self._clock = clock or (lambda: datetime.now(UTC))
+        self._clock = clock or utc_now
         self._lock = threading.Lock()
 
     def now(self) -> datetime:
