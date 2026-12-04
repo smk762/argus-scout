@@ -64,8 +64,25 @@ def test_numbers_are_unique_and_contiguous():
     assert numbers == list(range(1, len(numbers) + 1))
 
 
+def index_rows(text: str) -> dict[str, tuple[str, ...]]:
+    """The index's rows by ADR number. A number listed twice (a stale row beside its correction) is an error,
+    never collapsed into whichever row came last."""
+    matches = ROW.findall(text)
+    numbers = [m[0] for m in matches]
+    duplicated = sorted({n for n in numbers if numbers.count(n) > 1})
+    assert not duplicated, f"the index lists {', '.join(duplicated)} more than once"
+    return {m[0]: m for m in matches}
+
+
+def test_index_rows_refuse_a_number_listed_twice():
+    row = "| [0001](0001-x.md) | X | accepted | 2026-01-01 |"
+    assert set(index_rows(row)) == {"0001"}
+    with pytest.raises(AssertionError, match="0001 more than once"):
+        index_rows(f"{row}\n{row.replace('accepted', 'proposed')}")
+
+
 def test_the_index_lists_every_record_as_it_is():
-    rows = {m[0]: m for m in ROW.findall((ADR_DIR / "README.md").read_text())}
+    rows = index_rows((ADR_DIR / "README.md").read_text())
     assert set(rows) == {p.name[:4] for p in RECORDS}
     for record in RECORDS:
         number, link, title, status, date = rows[record.name[:4]]
