@@ -1,6 +1,6 @@
 """The HTTP security boundary: walk every route and prove each write is guarded, structurally and by request.
 
-The CLAUDE.md "Must never happen" row on unguarded state-changing routes points here. A new POST/PUT/PATCH/DELETE
+The INVARIANTS.md row on unguarded state-changing routes points here. A new POST/PUT/PATCH/DELETE
 route without ``write_auth`` (or the push route's ``source_auth``) fails ``test_every_write_route_is_guarded``,
 and the request tests below are driven by the same walk, so a new write route is exercised automatically.
 """

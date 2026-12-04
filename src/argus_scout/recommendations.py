@@ -10,6 +10,9 @@ called only by ``POST /api/recommendations/{id}/deployed``); nothing in scout ex
 recommendation. Scout then only *watches* a deployed one (:mod:`argus_scout.verify`), which
 changes no status. ``proposed → retired`` withdraws a proposal nobody acted on; retiring is
 terminal and does nothing, so it keeps the advisory-only rule.
+
+Other modules read deployed rows through :data:`CARRIED_OUT` (a ``list_recommendations`` filter or a
+comparison), never by naming the status: ``tests/test_approvals.py`` walks the source and refuses any other use.
 """
 
 from __future__ import annotations

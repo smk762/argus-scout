@@ -6,7 +6,8 @@ written under the field. So the reference can't drift from the schema: ``make do
 ``tests/test_configdoc.py`` fails when the committed copy differs from :func:`render`.
 
 Each section's example is validated against the model when the page is rendered, so a stale example fails the
-build too. Run ``python -m argus_scout.configdoc [OUT]`` (``make docs`` does) to write it.
+build too. Run ``python -m argus_scout.configdoc [OUT]`` (``make docs`` does) to write it. To improve a key's docs,
+edit its ``description=`` or docstring in :mod:`argus_scout.config`, never ``docs/config.md``.
 """
 
 from __future__ import annotations
