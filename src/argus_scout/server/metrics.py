@@ -122,8 +122,9 @@ class ScoutCollector(Collector):
             f"{PREFIX}_tariff_next_change_seconds", "Seconds until the next tariff period.", labels=["next_period"]
         )
         if tariff is not None:
-            # Tariff periods are local wall-clock times: evaluate them in the schedule's zone.
-            local = self.clock().astimezone(self.tz).replace(tzinfo=None)
+            # Tariff periods are local wall-clock times: evaluate them in the schedule's zone, kept aware so the
+            # countdown is elapsed time across a DST change.
+            local = self.clock().astimezone(self.tz)
             active = current_period(tariff, local)
             following, seconds = next_period_change(tariff, local)
             period.add_metric([tariff.plan.name, active.name], 1)

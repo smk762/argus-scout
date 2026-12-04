@@ -27,3 +27,19 @@ def test_every_section_and_key_is_documented():
     for model in documented:
         for name, field in model.model_fields.items():
             assert f"| `{field.alias or name}` |" in text, f"{model.__name__}.{name}"
+
+
+def test_an_optional_plugin_union_says_or_null():
+    from typing import Annotated
+
+    from argus_scout.configdoc import type_name
+
+    class KindA:
+        pass
+
+    class KindB:
+        pass
+
+    links = {KindA: ("KindA", "kind-a"), KindB: ("KindB", "kind-b")}
+    assert type_name(KindA | KindB, links) == "[KindA](#kind-a) or [KindB](#kind-b)"
+    assert type_name(Annotated[KindA, "x"] | KindB | None, links) == "[KindA](#kind-a) or [KindB](#kind-b) or null"

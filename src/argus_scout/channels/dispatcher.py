@@ -169,7 +169,8 @@ class Dispatcher:
         self.stats: Counter[tuple[str, str]] = Counter()
         """``(channel, status)`` -> count, since start."""
         self.syntheses = 0
-        self._inflight: set[tuple[str, str]] = set()
+        self._inflight: Counter[tuple[str, str]] = Counter()
+        """``(key, channel)`` -> deliveries sending it now; counted, since a forced delivery can overlap another."""
 
     @property
     def voice_channels(self) -> list[BoundChannel]:
@@ -266,12 +267,24 @@ class Dispatcher:
         if not message.speakable:  # meta.speakable=False (or nothing to say): no synthesis, text goes out alone
             report.voice_rule = "delivery.speakable=empty"
             return held(report.voice_rule)
-        allowed, rule = self.gates.voice(message, self.clock())
+        try:
+            allowed, rule = self.gates.voice(message, self.clock())
+        except Exception as exc:  # noqa: BLE001 — a broken gate holds voice back; it never stops text
+            log.exception("dispatch.voice_gate_failed", key=message.key)
+            allowed, rule = False, f"voice gate failed: {type(exc).__name__}"
         report.voice_rule = rule
         if not allowed:
             return held(rule)
-        if self.budget is not None and not (self.budget.available("speak") and self.budget.try_consume("tts")):
-            return held("budget: daily speech limit reached")
+        if isinstance(self.synthesiser, NullSynthesiser):  # nothing would be synthesised: charge no tts unit
+            return held("no speech synthesiser")
+        if self.budget is not None:
+            try:
+                within = self.budget.available("speak") and self.budget.try_consume("tts")
+            except Exception:  # noqa: BLE001 — a budget that can't answer holds voice back, never text
+                log.exception("dispatch.budget_failed", key=message.key)
+                return held("budget: unavailable")
+            if not within:
+                return held("budget: daily speech limit reached")
         try:
             audio = await self._synthesise(message)
         except Exception as exc:  # noqa: BLE001 — a synthesis failure fails voice, not text
@@ -293,7 +306,10 @@ class Dispatcher:
             await asyncio.gather(*(self._run(b, message, lambda b=b: b.channel.play(audio, message)) for b in voice))  # type: ignore[attr-defined]
         )
         if self.budget is not None and any(r.status == "sent" for r in results):
-            self.budget.try_consume("speak")
+            try:
+                self.budget.try_consume("speak")
+            except Exception:  # noqa: BLE001 — the speech already went out; its results stand
+                log.exception("dispatch.budget_failed", key=message.key)
         return results
 
     async def deliver(
@@ -316,7 +332,7 @@ class Dispatcher:
                 continue
             (voice if bound.voice else text).append(bound)
         claimed = {(message.key, b.name) for b in text + voice}
-        self._inflight |= claimed
+        self._inflight.update(claimed)
         try:
             calls: list[Awaitable[DeliveryResult | list[DeliveryResult]]] = [
                 self._run(b, message, lambda b=b: b.channel.deliver(message)) for b in text
@@ -325,7 +341,10 @@ class Dispatcher:
                 calls.append(self._speak(voice, message, report))
             outcomes = await asyncio.gather(*calls)
         finally:
-            self._inflight -= claimed
+            self._inflight.subtract(claimed)
+            for claim in claimed:
+                if self._inflight[claim] <= 0:
+                    del self._inflight[claim]
         for outcome in outcomes:
             report.results.extend(outcome if isinstance(outcome, list) else [outcome])
         report.results.extend(skipped)

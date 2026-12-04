@@ -271,6 +271,27 @@ async def test_job_never_overlaps_itself():
     assert started == 2
 
 
+async def test_cancelling_a_run_now_caller_leaves_the_job_running():
+    clock = FakeClock(T0)
+    sched = make_scheduler(clock)
+    release, finished = asyncio.Event(), []
+
+    async def slow() -> None:
+        await release.wait()
+        finished.append(True)
+
+    sched.add("slow", slow, Every(3600))
+    caller = asyncio.create_task(sched.run_now("slow"))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    caller.cancel()  # the HTTP request that asked for it went away
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    release.set()
+    await sched.drain()
+    assert finished == [True] and sched.jobs["slow"].run_count == 1
+
+
 async def test_start_and_stop_with_real_loop():
     sched = Scheduler()
     ran = asyncio.Event()

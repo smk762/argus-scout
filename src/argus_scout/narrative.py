@@ -51,7 +51,7 @@ import re
 import unicodedata
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -60,7 +60,7 @@ import structlog
 from argus_scout.budget import DailyBudget
 from argus_scout.config import ScoutConfig, SuiteStatusSource, resolve_max_tokens
 from argus_scout.engine import RecommendationEngine, Rejection
-from argus_scout.events import StatusEvent
+from argus_scout.events import StatusEvent, parse_dt
 from argus_scout.gpu import narrative_guard
 from argus_scout.inbox import EventGroup, Inbox
 from argus_scout.llm import (
@@ -366,11 +366,13 @@ def select_lines(lines: list[Line], budget_chars: int, *, notes_chars: int | Non
     """
     order = sorted(range(len(lines)), key=lambda i: (lines[i].tier, i))
     used, notes_used, kept = 0, 0, set()
+    notes_full = False
     for i in order:
         line = lines[i]
         cost = len(line.text) + 3  # "- " and a newline
         if line.section == "notes" and notes_chars is not None:
-            if notes_used + cost > notes_chars:
+            if notes_full or notes_used + cost > notes_chars:
+                notes_full = True  # the notes stop at the first that doesn't fit, as everything else does
                 continue  # notes are last in priority; a note over its own cap drops only notes
             notes_used += cost
         if used + cost > budget_chars:
@@ -686,17 +688,25 @@ _CRITICAL = re.compile(r"\bcritical(?:ly)?\b", re.IGNORECASE)
 _NEGATION = re.compile(r"\b(?:no|not|nothing|none|without|never|neither|nor|isn't|aren't|wasn't|weren't)\b")
 
 
+def _written_numbers(text: str) -> list[tuple[str, float]]:
+    """Each number in ``text`` as written (spelled-out ones as digits) and its value."""
+    return [(m.group(0), float(m.group(0).replace(",", ""))) for m in _NUMBER.finditer(numbers_to_digits(text))]
+
+
 def numbers_in(text: str) -> list[float]:
     """The numbers in ``text``, spelled-out ones (0-999) included: ``1,234`` is 1234, ``10:35`` is 10 and 35."""
-    return [float(m.group(0).replace(",", "")) for m in _NUMBER.finditer(numbers_to_digits(text))]
+    return [value for _, value in _written_numbers(text)]
 
 
 def _supported(value: float, known: Collection[float]) -> bool:
     if value.is_integer() and 0 <= value <= SMALL_COUNT:
         return True
     for fact in known:
-        for candidate in (fact, fact / 1000, fact * 1000):  # W and kW, ms and s, and back
-            if abs(value - candidate) <= NUMBER_TOLERANCE * max(abs(candidate), 1.0):
+        for scale in (1.0, 1 / 1000, 1000.0):  # W and kW, ms and s, and back
+            candidate = fact * scale
+            # The floor scales with the candidate: an unscaled fact gets ±NUMBER_TOLERANCE near zero, but 12 → 0.012
+            # must not vouch for any small number.
+            if abs(value - candidate) <= NUMBER_TOLERANCE * max(abs(candidate), scale):
                 return True
     return False
 
@@ -706,11 +716,9 @@ def unsupported_numbers(text: str, facts: Facts) -> list[str]:
     facts are every fact line, shown to the model or not: a true number is never refused for being cut."""
     known = {n for line in fact_lines(facts) for n in numbers_in(line.text)}
     out: list[str] = []
-    for value in numbers_in(text):
-        if not _supported(value, known):
-            label = f"{value:g}"
-            if label not in out:
-                out.append(label)
+    for label, value in _written_numbers(text):
+        if not _supported(value, known) and label not in out:
+            out.append(label)
     return out
 
 
@@ -957,9 +965,13 @@ class Narrator:
         return facts
 
     def checked_since(self, kind: str, now: datetime) -> list[Checked]:
-        """Verdicts decided since the last report of ``kind`` (or the last day, before the first)."""
+        """Verdicts decided since the last report of ``kind`` gathered its facts (or the last day, before the
+        first). That report's ``meta.checked_until``, not its ``generated_at``: a verdict decided while it was being
+        composed (a slow model call) is in neither its facts nor, counted from when it was stored, the next."""
         last = self.store.latest_report(kind)
-        since = last.generated_at if last is not None else now - CHECKED_LOOKBACK
+        since = now - CHECKED_LOOKBACK
+        if last is not None:
+            since = parse_dt(last.meta.get("checked_until")) or last.generated_at
         found = []
         for verification in self.store.verifications_since(since):
             rec = self.store.get_recommendation(verification.rec_id)
@@ -1111,6 +1123,10 @@ class Narrator:
         merged into the stored meta last (the status cycle passes the report's ``speakable`` this way)."""
         draft = await self.compose(kind, groups=groups, use_llm=use_llm, write_memory=not dry_run)
         draft.meta["trigger"] = trigger
+        if "checked" in KIND_SECTIONS.get(
+            kind, tuple(SECTIONS)
+        ):  # where the next report of this kind picks the verdicts up
+            draft.meta["checked_until"] = draft.at.astimezone(UTC).isoformat()
         draft.meta |= meta or {}
         at = self.clock()
         if dry_run:

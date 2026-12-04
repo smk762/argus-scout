@@ -117,10 +117,12 @@ class StandingRule:
             if raw.get(key):
                 re.compile(str(raw[key]))
         rule = cls(
-            rule_id=str(raw.get("id") or f"file-{index}"),
+            # ``rule_id`` is what ``to_dict`` writes, so a dumped rule pasted into the file keeps its id.
+            rule_id=str(raw.get("id") or raw.get("rule_id") or f"file-{index}"),
             scope=scope,  # type: ignore[arg-type]
             analyzer=str(raw.get("analyzer") or "*"),
             title_pattern=str(raw["title_pattern"]) if raw.get("title_pattern") else None,
+            title_exact=str(raw["title_exact"]) if raw.get("title_exact") else None,
             action_pattern=str(raw["action_pattern"]) if raw.get("action_pattern") else None,
             max_impact=_level(raw.get("max_impact"), "low", ("low", "medium")),
             min_confidence=_level(raw.get("min_confidence"), "medium", ("low", "medium", "high")),

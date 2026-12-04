@@ -370,10 +370,18 @@ class SnapcastChannel:
                     undo.append(revert)
                     await self.rpc.call(*change)
             stop = threading.Event()
+            writer = asyncio.ensure_future(asyncio.to_thread(play_into_fifo, cfg, data, duration, stop))
             try:
-                started = await asyncio.to_thread(play_into_fifo, cfg, data, duration, stop)
+                started = await asyncio.shield(writer)
             except asyncio.CancelledError:
-                stop.set()  # the writer thread notices within a poll and closes the FIFO
+                # The thread can't be cancelled: tell it to stop (it notices within a poll and closes the FIFO)
+                # and wait for it, so the lock is never released while it is still writing.
+                stop.set()
+                while not writer.done():
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await asyncio.wait({writer})
+                if not writer.cancelled():
+                    writer.exception()  # retrieved: a cancelled play has no result to report
                 raise
             if undo:  # let the speakers play out what is still buffered before putting things back
                 await asyncio.sleep(max(0.0, started + duration + cfg.restore_delay - time.monotonic()))

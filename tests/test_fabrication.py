@@ -129,3 +129,17 @@ async def test_an_ungrounded_answer_falls_back_with_the_text_kept(tmp_path):
     assert meta["rejected_check"]["rule"] == "overstates_severity"
     assert meta["rejected_text"].startswith("A warning is issued")
     assert "Power outage" not in report.text and "the facts don't support" in report.text
+
+
+def test_a_scaled_down_fact_vouches_only_for_numbers_near_it():
+    from argus_scout.narrative import _supported
+
+    assert _supported(1.9, {1875.0})  # 1.9 kW for 1875 W
+    assert _supported(0.012, {12.0})  # 12 ms as 0.012 s
+    assert not _supported(0.03, {12.0})  # but 12 is no evidence for any small number
+    assert not _supported(0.05, {12.0})
+
+
+def test_unsupported_numbers_are_reported_as_written_and_kept_apart():
+    found = unsupported_numbers("Counters read 1234567 and 1234568, and 1,500,000,000 bytes moved.", demo_facts())
+    assert found == ["1234567", "1234568", "1,500,000,000"]

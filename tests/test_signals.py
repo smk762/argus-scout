@@ -85,10 +85,23 @@ def test_parse_duration(raw, expected):
     assert parse_duration(raw) == expected
 
 
-@pytest.mark.parametrize("raw", ["", "soon", "5x", "-1", -5, True, "1m1h"])
+@pytest.mark.parametrize("raw", ["", "soon", "5x", "-1", -5, True, "1m1h", 1e20, "99999999999w", "9999999999999d"])
 def test_parse_duration_refuses(raw):
     with pytest.raises(ValueError):
         parse_duration(raw)
+
+
+def test_escalate_severities_must_rise_step_by_step():
+    from pydantic import ValidationError
+
+    steps = [{"threshold": 90, "severity": "critical"}, {"threshold": 95, "severity": "warning"}]
+    with pytest.raises(ValidationError, match="not above critical"):
+        rule(severity="notice", escalate=steps)
+    same = [{"threshold": 90, "severity": "warning"}, {"threshold": 95, "severity": "warning"}]
+    with pytest.raises(ValidationError, match="not above warning"):
+        rule(severity="notice", escalate=same)
+    rising = [{"threshold": 90, "severity": "warning"}, {"threshold": 95, "severity": "critical"}]
+    assert rule(severity="notice", escalate=rising).severity_for(96) == Severity.CRITICAL
 
 
 def test_format_duration():
@@ -387,3 +400,9 @@ def test_held_peak_wording_follows_the_rule_direction(op, threshold, escalate, n
 def test_peak_is_a_numeric_placeholder():
     assert template_fields("{peak:.1f}", {"peak"}) == ["peak"]
     assert render("{peak:.1f}", {"peak": 91.04}, {"peak"}) == "91.0"
+
+
+def test_unknown_top_level_keys_of_mixed_types_are_an_error_not_a_crash():
+    ruleset = parse_rules({"rules": [], 1: "x", "foo": "y", None: "z"})
+    assert ruleset.file_error is None
+    assert any("unknown top-level keys ignored: 1, None, foo" in e for e in ruleset.errors)

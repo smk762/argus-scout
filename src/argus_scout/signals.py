@@ -136,12 +136,18 @@ def parse_duration(value: Any) -> timedelta:
     if isinstance(value, int | float):
         if not math.isfinite(value) or value < 0:
             raise ValueError(f"{value!r} is not a duration")
-        return timedelta(seconds=value)
+        try:
+            return timedelta(seconds=value)
+        except OverflowError:
+            raise ValueError(f"{value!r} is out of range for a duration") from None
     text = str(value).strip()
     match = _DURATION.match(text)
     if not text or not match:
         raise ValueError(f"{value!r} is not a duration (like 30s, 15m, 1h30m, 7d)")
-    return timedelta(**{unit: int(n) for unit, n in zip(_UNITS, match.groups(), strict=True) if n})
+    try:
+        return timedelta(**{unit: int(n) for unit, n in zip(_UNITS, match.groups(), strict=True) if n})
+    except OverflowError:
+        raise ValueError(f"{value!r} is out of range for a duration") from None
 
 
 def format_duration(value: timedelta) -> str:
@@ -350,16 +356,18 @@ class SignalRule(RuleBase):
 
     @model_validator(mode="after")
     def _check(self) -> SignalRule:
-        previous = self.threshold
+        previous, previous_severity = self.threshold, self.severity
         for step in self.escalate:
             if self.op in ("==", "!="):
                 raise ValueError("escalate needs an ordering op (>, >=, <, <=)")
             past = step.threshold > previous if self.op.startswith(">") else step.threshold < previous
             if not past:
                 raise ValueError(f"escalate threshold {step.threshold:g} is not past {previous:g} for op {self.op}")
-            if rank(step.severity) <= rank(self.severity):
-                raise ValueError(f"escalate severity {step.severity} is not above {self.severity}")
-            previous = step.threshold
+            # Each step above the last, so a bigger breach never gets a lower severity and each severity has one
+            # threshold (the one threshold_for quotes).
+            if rank(step.severity) <= rank(previous_severity):
+                raise ValueError(f"escalate severity {step.severity} is not above {previous_severity}")
+            previous, previous_severity = step.threshold, step.severity
         return self
 
     @property

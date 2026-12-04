@@ -194,3 +194,15 @@ def test_speech_is_not_identity(inbox):
     assert stored.speech == "Disk three is almost full"  # the latest wording is what gets said
     assert StatusEvent.from_dict(stored.to_dict()).speech == stored.speech  # survives the store's round trip
     assert inbox.ingest(env("disk-2", speech="Another phrasing")).outcome is Outcome.DUPLICATE
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [("false", False), ("0", False), ("No", False), (" off ", False), ("true", True), (1, True)]
+)
+def test_from_dict_reads_text_flags_as_meant(value, expected):
+    from argus_scout.events import StatusEvent
+
+    raw = {"source": "nas", "summary": "x", "speakable": value, "requires_ack": value, "quiet_exempt": value}
+    event = StatusEvent.from_dict(raw)
+    assert (event.speakable, event.requires_ack, event.quiet_exempt) == (expected, expected, expected)
+    assert StatusEvent.from_dict({"source": "nas", "summary": "x", "speakable": "maybe"}).speakable is True

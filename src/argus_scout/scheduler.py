@@ -204,12 +204,15 @@ class Scheduler:
         return names
 
     async def run_now(self, name: str) -> bool:
-        """Run ``name`` now regardless of its trigger and wait for it. False if a copy is already running."""
+        """Run ``name`` now regardless of its trigger and wait for it. False if a copy is already running.
+
+        The job belongs to the scheduler: a caller cancelled while waiting (a dropped HTTP request) stops waiting,
+        and the job runs on to the end (``stop`` still cancels it)."""
         job = self.jobs[name]
         if job.running:
             log.info("scheduler.skip_overlap", job=name)
             return False
-        await self._spawn(name)
+        await asyncio.shield(self._spawn(name))
         return True
 
     async def drain(self) -> None:

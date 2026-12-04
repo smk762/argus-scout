@@ -51,8 +51,8 @@ class Window:
 
     def __post_init__(self) -> None:
         for value in (self.start, self.end):
-            if value:
-                time.fromisoformat(value)  # fail at load, not at the first tick
+            if value and time.fromisoformat(value).tzinfo is not None:  # fail at load, not at the first tick
+                raise ValueError(f"{value!r} has a UTC offset: a window is local wall-clock time")
 
     @property
     def enabled(self) -> bool:
@@ -142,6 +142,17 @@ class HeartbeatPolicy:
         }
 
 
+def _int(value: Any, key: str) -> int | None:
+    """``value`` as a whole number, or ``None`` (logged) when it isn't one: a bad value keeps the base's."""
+    if isinstance(value, bool):
+        value = None
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        log.warning("heartbeat.policy_bad_value", key=key, value=repr(value)[:80])
+        return None
+
+
 def apply_overrides(base: HeartbeatPolicy, data: dict[str, Any]) -> HeartbeatPolicy:
     """A copy of ``base`` with every key present in ``data`` applied."""
     policy = replace(
@@ -165,8 +176,10 @@ def apply_overrides(base: HeartbeatPolicy, data: dict[str, Any]) -> HeartbeatPol
         policy.report_min_severity = _sev(report["min_severity"], policy.report_min_severity)
         mark("report.min_severity")
     if "max_items" in report:
-        policy.report_max_items = max(0, int(report["max_items"]))
-        mark("report.max_items")
+        max_items = _int(report["max_items"], "report.max_items")
+        if max_items is not None:
+            policy.report_max_items = max(0, max_items)
+            mark("report.max_items")
     if "min_severity" in voice:
         policy.voice_min_severity = _sev(voice["min_severity"], policy.voice_min_severity)
         mark("voice.min_severity")
@@ -175,11 +188,14 @@ def apply_overrides(base: HeartbeatPolicy, data: dict[str, Any]) -> HeartbeatPol
         mark("voice.on_change_only")
     if "backoff_max_seconds" in voice:  # never implemented; failed voice is retried by the redelivery sweep
         log.warning("heartbeat.policy_key_ignored", key="voice.backoff_max_seconds", see="delivery.retry_interval")
+    # A bound the file leaves out keeps the base's; one set empty (or null) disables the window.
     if "start" in rest or "end" in rest:
-        policy.rest_hours = Window(str(rest.get("start") or ""), str(rest.get("end") or ""))
+        old = policy.rest_hours
+        policy.rest_hours = Window(str(rest.get("start", old.start) or ""), str(rest.get("end", old.end) or ""))
         mark("rest_hours")
     if "start" in quiet or "end" in quiet:
-        policy.quiet_hours = Window(str(quiet.get("start") or ""), str(quiet.get("end") or ""))
+        old = policy.quiet_hours
+        policy.quiet_hours = Window(str(quiet.get("start", old.start) or ""), str(quiet.get("end", old.end) or ""))
         mark("quiet_hours")
     if "min_severity" in quiet:
         policy.quiet_min_severity = _sev(quiet["min_severity"], policy.quiet_min_severity)
@@ -187,8 +203,9 @@ def apply_overrides(base: HeartbeatPolicy, data: dict[str, Any]) -> HeartbeatPol
 
     for sev, seconds in section("reannounce").items():
         name = _sev(sev, "")
-        if name and seconds and int(seconds) > 0:
-            policy.reannounce_after[name] = int(seconds)
+        after = _int(seconds, f"reannounce.{sev}") if name and seconds else None
+        if name and after is not None and after > 0:
+            policy.reannounce_after[name] = after
 
     for source, raw in section("sources").items():
         raw = raw if isinstance(raw, dict) else {}

@@ -238,3 +238,20 @@ def test_demo_script_uses_routes_that_exist():
     script = (DEMO / "demo.sh").read_text()
     for route in ("/api/recommendations", "/api/reports", "/approve"):
         assert route in script
+
+
+def test_the_simulator_answers_a_malformed_request_line(simulator):
+    import socket
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), simulator.handler_for(simulator.House(None)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with socket.create_connection(server.server_address, timeout=5) as conn:
+            conn.sendall(b"NOT A VALID REQUEST LINE\r\n\r\n")  # four words: refused before ``path`` is set
+            reply = conn.recv(1024)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert b"400" in reply  # an error response (HTTP/0.9-style on some Pythons), not a dropped connection
