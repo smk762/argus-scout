@@ -373,7 +373,7 @@ def suite_events(status: SuiteStatus, cfg: SuiteStatusSource) -> list[StatusEven
         last = _last_version(service)
         if service.state == "down" and service.held:
             waited = _duration(cfg.down_for)
-            body = f"{service.detail.capitalize()} for at least {waited}." + (
+            body = f"{service.detail[:1].upper()}{service.detail[1:]} for at least {waited}." + (
                 f" Last version seen: {last}." if last else ""
             )
             add("down", service.key, sev.down, f"{name} is down", body, **about, state="down", version=last)

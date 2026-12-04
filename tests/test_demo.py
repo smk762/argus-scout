@@ -109,9 +109,20 @@ def test_demo_runs_no_local_model_or_voice_and_never_shadows_the_key():
         assert "ANTHROPIC_API_KEY" not in str(voice[name].get("environment", {}))
     assert ".env" in (CONFIG / ".gitignore").read_text().split()
     assert "ollama" not in demo["scout"]["depends_on"]
-    assert "ANTHROPIC_API_KEY" not in (DEMO / "demo.sh").read_text().split("ensure_env() {")[1].split("}")[0], (
-        "demo.sh never writes the key"
-    )
+    assert "ANTHROPIC_API_KEY" not in shell_function(DEMO / "demo.sh", "ensure_env"), "demo.sh never writes the key"
+
+
+def shell_function(path: Path, name: str) -> str:
+    """The body of shell function ``name``: up to the ``}`` that starts a line, not the first ``}`` (``${VAR}``)."""
+    match = re.search(rf"^{re.escape(name)}\(\) \{{\n(.*?)^\}}", path.read_text(), re.S | re.M)
+    assert match, f"no {name}() in {path.name}"
+    return match.group(1)
+
+
+def test_shell_function_reads_past_a_parameter_expansion(tmp_path):
+    script = tmp_path / "s.sh"
+    script.write_text('f() {\n  echo "${HOME:-x}"\n  echo KEY >>"${ENV_FILE}"\n}\n\ng() {\n  :\n}\n')
+    assert "KEY" in shell_function(script, "f") and ":" not in shell_function(script, "f").split("KEY")[1]
 
 
 def test_demo_config_is_loopback_writes_behind_a_token():
@@ -222,6 +233,7 @@ def test_demo_approvals_meet_a_guardrail():
     analyzers = {r["analyzer"] for r in approvals}
     rules = {r.name: r for r in load_signal_rules(CONFIG / "signals.yaml").rules}
     assert analyzers <= set(rules)
+    assert "gpu-hot" in analyzers, "scenario 3 needs a standing rule for gpu-hot"
     assert any(step.severity.value == "critical" for step in rules["gpu-hot"].escalate)
 
 
@@ -234,10 +246,42 @@ def test_images_are_pinned():
                 )
 
 
+_API_CALL = re.compile(r"""\bapi\s+(GET|POST|PUT|PATCH|DELETE)\s+["']?([^\s"']+)""")
+_SCOUT_URL = re.compile(r"""\$\{?SCOUT\}?(/[^\s"'|)]*)""")
+
+
+def _template(path: str) -> str:
+    """A path with its query cut and every parameter (``$id``, ``${id}``, ``{report_id:int}``) as ``{}``."""
+    path = path.split("?")[0]
+    return "/".join("{}" if part.startswith(("$", "{")) else part for part in path.split("/"))
+
+
+def script_calls(script: str) -> set[tuple[str, str]]:
+    """What a demo script asks scout for: ``api METHOD PATH`` calls, and any other ``$SCOUT/...`` URL as a GET."""
+    calls = {(method, _template(path)) for method, path in _API_CALL.findall(script)}
+    without_api = _API_CALL.sub("", script)
+    return calls | {("GET", _template(path)) for path in _SCOUT_URL.findall(without_api)}
+
+
+def served_routes() -> set[tuple[str, str]]:
+    from argus_scout.server.app import create_app
+    from argus_scout.server.guards import iter_routes
+
+    config = load_config(CONFIG / "scout.yaml", load_env=False)
+    app = create_app(config, run_scheduler=False)
+    return {(method, _template(view.path)) for view in iter_routes(app) for method in view.methods}
+
+
 def test_demo_script_uses_routes_that_exist():
-    script = (DEMO / "demo.sh").read_text()
-    for route in ("/api/recommendations", "/api/reports", "/approve"):
-        assert route in script
+    calls = script_calls((DEMO / "demo.sh").read_text())
+    assert {("POST", "/api/recommendations/{}/approve"), ("POST", "/api/reports")} <= calls  # the flows it drives
+    assert calls - served_routes() == set()
+
+
+def test_the_demo_route_check_bites():
+    calls = script_calls('api POST "/api/recommendations/$id/approvee"\ncurl -fsS "$SCOUT/nope?x=1"\n')
+    assert calls == {("POST", "/api/recommendations/{}/approvee"), ("GET", "/nope")}
+    assert calls - served_routes() == calls
 
 
 def test_the_simulator_answers_a_malformed_request_line(simulator):

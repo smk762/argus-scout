@@ -203,6 +203,18 @@ DEPLOYED_ROUTE = "server/routes/recommendations.py"
 """The one module that may call ``mark_deployed``: a person's ``POST /api/recommendations/{id}/deployed``."""
 
 
+MOVERS = {"mark_deployed", "transition"}
+
+
+def _ref_name(node: ast.AST) -> str | None:
+    """The name a reference uses: ``rec.transition`` and a bare ``transition`` are both ``transition``."""
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    if isinstance(node, ast.Name):
+        return node.id
+    return None
+
+
 def _deployed_offenders(rel: str, source: str) -> list[str]:
     """Where ``rel`` could set ``deployed``: naming the status (``Status.DEPLOYED``, ``"deployed"``), calling
     ``mark_deployed`` outside the person's route, calling ``transition`` with anything but a literal ``Status.X``,
@@ -216,10 +228,19 @@ def _deployed_offenders(rel: str, source: str) -> list[str]:
             out.append(where)
         if isinstance(node, ast.Constant) and node.value == "deployed":
             out.append(where)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr == "mark_deployed" and rel != DEPLOYED_ROUTE:
+        # Calling ``mark_deployed`` / ``transition`` bare, or taking either without calling it (``t = rec.transition``,
+        # ``from x import mark_deployed``), would hide the call from the checks below: refuse the reference itself.
+        if isinstance(node, ast.alias) and node.name.split(".")[-1] in MOVERS:
+            out.append(f"{rel}:{getattr(parents.get(node), 'lineno', 0)}")
+        if isinstance(node, ast.Attribute | ast.Name) and _ref_name(node) in MOVERS:
+            parent = parents.get(node)
+            if not (isinstance(parent, ast.Call) and parent.func is node):
                 out.append(where)
-            if node.func.attr == "transition":
+        called = _ref_name(node.func) if isinstance(node, ast.Call) else None
+        if called is not None:
+            if called == "mark_deployed" and rel != DEPLOYED_ROUTE:
+                out.append(where)
+            if called == "transition":
                 arg = node.args[0] if node.args else None
                 literal = (
                     isinstance(arg, ast.Attribute) and isinstance(arg.value, ast.Name) and arg.value.id == "Status"
@@ -266,6 +287,11 @@ def test_no_code_path_sets_deployed():
         "rec.transition(next_status)",
         "rec.status = CARRIED_OUT",
         "store.save_recommendation(rec, expected_status=CARRIED_OUT)",
+        "from argus_scout.recommendations import mark_deployed\nmark_deployed(rec)",
+        "mark_deployed(rec)",
+        "transition(rec, next_status)",
+        "t = rec.transition\nt(Status.APPROVED)",
+        "move = rec.mark_deployed\nmove()",
     ],
 )
 def test_the_deployed_walker_bites(source):

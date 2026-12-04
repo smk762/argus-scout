@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -161,15 +162,49 @@ async def test_a_reading_asks_only_the_configured_prometheus_with_read_only_inst
         assert kwargs["allow_hosts"] == ["prometheus.lan:9090"]
 
 
+NETWORK_PACKAGES = {"httpx", "socket", "urllib3", "requests", "aiohttp", "websockets"}
+NETWORK_MODULES = ("argus_cortex.net", "urllib.request", "http.client")
+
+
+def network_imports(source: str) -> set[str]:
+    """Every module ``source`` imports that is a network client. ``from pkg import name`` counts as both ``pkg``
+    and ``pkg.name``, so ``from argus_cortex import net`` is caught as well as ``import argus_cortex.net``."""
+    names: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            names |= {module} | {f"{module}.{a.name}" for a in node.names}
+    return {
+        n
+        for n in names
+        if n.split(".")[0] in NETWORK_PACKAGES or any(n == m or n.startswith(m + ".") for m in NETWORK_MODULES)
+    }
+
+
 def test_the_suite_modules_have_no_network_client_of_their_own():
     """Scout never probes a service: the suite code may reach the network only through PrometheusClient."""
     for rel in ("suite.py", "sources/suite_status.py"):
-        tree = ast.parse((SRC / rel).read_text())
-        modules = {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)} | {
-            a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names
-        }
-        assert not {m for m in modules if m.split(".")[0] in {"httpx", "socket", "urllib3", "requests", "aiohttp"}}
-        assert "argus_cortex.net" not in modules and "urllib.request" not in modules, rel
+        assert network_imports((SRC / rel).read_text()) == set(), rel
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from argus_cortex import net",
+        "from argus_cortex.net import afetch",
+        "import argus_cortex.net.client",
+        "from urllib import request",
+        "from http import client",
+        "import http.client",
+        "from httpx import AsyncClient",
+        "import socket",
+    ],
+)
+def test_the_network_import_check_bites(source):
+    assert network_imports(source)
+    assert network_imports("from argus_cortex import peers\nfrom urllib.parse import urlsplit\nimport ast") == set()
 
 
 # --- states ----------------------------------------------------------------------------------------------------
@@ -230,6 +265,11 @@ async def test_a_service_that_is_no_longer_a_target_is_down_then_forgotten():
     assert (service.state, service.held, service.detail) == ("down", True, "no longer a scrape target")
     (event,) = suite_events(status, CFG)
     assert event.summary == "lens on alpha is down" and "Last version seen: 0.14.2" in event.body_md
+    assert event.body_md.startswith("No longer a scrape target for at least")
+    # The detail is quoted as it is: only its first letter is raised (str.capitalize would lower the rest).
+    shouting = replace(status, services=(replace(service, detail="HTTP 503 from Qdrant on Dragon:8080"),))
+    (event,) = suite_events(shouting, CFG)
+    assert event.body_md.startswith("HTTP 503 from Qdrant on Dragon:8080 for at least")
     # Past forget_after Prometheus's range no longer holds it: nothing is listed, and nothing is raised.
     forgotten = await reading(FakePrometheus())
     assert forgotten.services == () and suite_events(forgotten, CFG) == []
@@ -309,7 +349,9 @@ async def test_ids_and_summaries_are_stable_while_a_condition_lasts():
 
     first = suite_events(await reading(down()), CFG)
     later = suite_events(await read_once(CFG, client=down().client, now=NOW + timedelta(hours=3)), CFG)
-    assert [(e.event_id, e.fingerprint) for e in first] == [(e.event_id, e.fingerprint) for e in later]
+    assert [e.payload["condition"] for e in first] == ["down"]  # there is a condition to be stable
+    same = [(e.event_id, e.fingerprint, e.summary, e.body_md) for e in first]
+    assert same == [(e.event_id, e.fingerprint, e.summary, e.body_md) for e in later]
     # A second deploy is a new event; the same one is the same event.
     v2 = FakePrometheus().service("lens", "alpha", version="0.15.0", recent=("0.14.2",))
     v3 = FakePrometheus().service("lens", "alpha", version="0.16.0", recent=("0.15.0",))

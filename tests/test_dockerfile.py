@@ -9,6 +9,7 @@ import re
 import tomllib
 from pathlib import Path
 
+import pytest
 import typer
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -46,18 +47,33 @@ def _resolve(target: str):
     return obj
 
 
-def test_image_command_targets_exist():
+def _image_env() -> dict[str, str]:
+    """The ``ENV NAME=value`` settings in the Dockerfile (what the container's command runs with)."""
+    text = (ROOT / "Dockerfile").read_text()
+    return dict(re.findall(r"^ENV\s+([A-Za-z_][A-Za-z0-9_]*)=(\S+)", text, re.M))
+
+
+def _parse_cli(command: list[str]):
+    """Parse ``command`` (``script subcommand args...``) as the image's CLI would: strictly, so an unknown or renamed
+    option, a bad value or a missing required one raises a usage error here rather than in the container."""
+    scripts = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["scripts"]
+    group = typer.main.get_command(_resolve(scripts[command[0]]))
+    commands = group.commands  # type: ignore[attr-defined]
+    assert command[1] in commands, f"{command[0]} has no {command[1]!r} command"
+    with commands[command[1]].make_context(command[1], list(command[2:])) as ctx:
+        return ctx
+
+
+def test_image_command_targets_exist(monkeypatch):
     command = _command()
     scripts = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["scripts"]
     if command[0] in scripts:
-        app = _resolve(scripts[command[0]])
-        group = typer.main.get_command(app)
-        commands = group.commands  # type: ignore[attr-defined]
-        assert command[1] in commands, f"{command[0]} has no {command[1]!r} command"
-        # Parse the arguments the image passes, so a renamed option breaks here rather than in the container.
-        sub = commands[command[1]]
-        ctx = sub.make_context(command[1], list(command[2:]), resilient_parsing=True)
-        assert ctx.params.get("host") == "0.0.0.0"
+        for name, value in _image_env().items():
+            monkeypatch.setenv(name, value)
+        # The image's SCOUT_CONFIG is a mounted file: stand in the packaged starter config for it.
+        monkeypatch.setenv("SCOUT_CONFIG", str(ROOT / "src" / "argus_scout" / "examples" / "scout.yaml"))
+        ctx = _parse_cli(command)
+        assert "--host" in command and ctx.params.get("host") == "0.0.0.0", "the image listens beyond loopback"
     elif command[0] == "uvicorn":
         target = next(arg for arg in command[1:] if not arg.startswith("-") and ":" in arg)
         assert _resolve(target) is not None
@@ -122,3 +138,13 @@ def test_image_installs_every_builtin_extra():
     assert not missing, f"the image doesn't install these built-ins' extras (add them to the Dockerfile): {missing}"
     stray = installed - set(optional)
     assert not stray, f"the Dockerfile installs extras pyproject.toml doesn't define: {stray}"
+
+
+@pytest.mark.parametrize("args", [["--host", "0.0.0.0", "--portt", "8400"], ["--port", "eighty"], ["extra"]])
+def test_image_command_parse_is_strict(args):
+    import click
+    from typer.exceptions import TyperException
+
+    # Typer 0.2x vendors Click (``typer._click``): its UsageError is a TyperException, not click's own.
+    with pytest.raises((click.UsageError, TyperException)):
+        _parse_cli(["argus-scout", "serve", *args])

@@ -270,7 +270,8 @@ def network_violations(rel: str, source: str) -> list[str]:
             module = node.module or ""
             aliases = {a.name for a in node.names}
             names = {module} | {f"{module}.{a}" for a in aliases}
-            fetches = (module == "argus_cortex.net" and bool(aliases & (FETCH_NAMES | {"*"}))) or (
+            under_net = module == "argus_cortex.net" or module.startswith("argus_cortex.net.")  # as Import does
+            fetches = (under_net and bool(aliases & (FETCH_NAMES | {"*"}))) or (
                 module == "argus_cortex" and bool(aliases & {"net", "*"})
             )
         elif isinstance(node, ast.Attribute):
@@ -309,6 +310,8 @@ def test_no_module_contacts_hosts_directly():
         "from argus_cortex.net import fetch",
         "from argus_cortex.net import afetch as get",
         "from argus_cortex.net import *",
+        "from argus_cortex.net.client import fetch\nfetch(url)",
+        "from argus_cortex.net.client import *",
         "from argus_cortex import net",
         "import argus_cortex.net",
         "client.afetch(url)",
