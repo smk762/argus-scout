@@ -17,7 +17,8 @@ Families (all prefixed ``scout_``):
 - ``inbox_open_events{severity}`` (gauge): unacked, unexpired status events.
 - ``job_runs_total{job_name}``, ``job_errors_total{job_name}`` (counters): scheduler runs, and runs that raised.
 - ``job_last_success_timestamp_seconds{job_name}`` (gauge): Unix time the job last finished cleanly.
-- ``job_running{job_name}`` (gauge): 1 while the job is running.
+- ``job_running{job_name}`` (gauge): 1 while the job is running. The label is ``job_name``, not ``job``:
+  Prometheus reserves ``job`` and ``instance`` for the scrape target.
 - ``deliveries_total{channel,result}`` (counter): delivery attempts recorded in the store, ``sent`` or ``failed``.
 - ``reports_total{kind,path,fallback_reason}`` (counter): reports in the store, by who wrote them (``llm`` or
   ``template``) and why the template was used (empty for the model). Pruned reports drop out.

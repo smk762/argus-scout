@@ -9,6 +9,9 @@ FastAPI's ``/docs``, ``/redoc`` and ``/openapi.json`` unless ``server.read_auth`
 :mod:`argus_scout.server.routes`. Every state-changing route goes behind argus-cortex's ``auth.bearer`` (or a
 push source's token) and ``WriteGuard``: see :mod:`argus_scout.server.guards`, and ``tests/test_api_guards.py``,
 which walks the routes and fails on an unguarded one.
+
+Inbox items reach the channels only inside status reports: ``Delivery.from_event`` and the ``event`` delivery
+type are interface for a later single-item path, unused today.
 """
 
 from __future__ import annotations

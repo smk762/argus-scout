@@ -31,6 +31,9 @@ A service is one ``(argus_peer, node or instance, container)``. Its :attr:`Servi
 :func:`suite_events` turns a reading into status events (down, degraded, a version change, version skew) with
 stable ids, so the inbox dedups them, the heartbeat policy gates them and the poll job resolves them when a later
 reading no longer has them. :func:`render_report` is the on-request summary. Both only describe: nothing here acts.
+
+Imports: :mod:`argus_scout.prometheus` for types only (it imports the sources package, which imports this
+module), and never :mod:`argus_scout.signals`.
 """
 
 from __future__ import annotations
