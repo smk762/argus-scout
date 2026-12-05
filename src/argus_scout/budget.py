@@ -86,6 +86,10 @@ class UsageCounter(Protocol):
         """Raise each kind's count on ``day`` to at least ``counts[kind]`` (never lowers one)."""
         ...
 
+    def refund_usage(self, day: str, kind: str) -> int:
+        """Take back one ``kind`` charged on ``day`` (never below zero). Returns the count after."""
+        ...
+
 
 class DailyBudget:
     """Per-kind daily caps.
@@ -201,6 +205,18 @@ class DailyBudget:
             self._save()
             self._publish()
             return True
+
+    def refund(self, kind: str) -> None:
+        """Give back one unit of ``kind`` taken by :meth:`try_consume` for work that then didn't happen (a unit
+        reserved before an ``await`` so concurrent callers can't all take the last one). Never below zero."""
+        with self._lock:
+            day = self._roll()
+            if self.counter is not None:
+                self._counts[kind] = self.counter.refund_usage(day, kind)
+            else:
+                self._counts[kind] = max(0, self._counts.get(kind, 0) - 1)
+            self._save()
+            self._publish()
 
     def consume(self, kind: str) -> None:
         """Like :meth:`try_consume` but raises :class:`BudgetExhaustedError` when refused."""
