@@ -705,9 +705,9 @@ def _supported(value: float, known: Collection[float]) -> bool:
     for fact in known:
         for scale in (1.0, 1 / 1000, 1000.0):  # W and kW, ms and s, and back
             candidate = fact * scale
-            # The floor scales with the candidate: an unscaled fact gets ±NUMBER_TOLERANCE near zero, but 12 → 0.012
-            # must not vouch for any small number.
-            if abs(value - candidate) <= NUMBER_TOLERANCE * max(abs(candidate), scale):
+            # The floor near zero is ±NUMBER_TOLERANCE, smaller for a fact scaled down (12 → 0.012 must not vouch
+            # for any small number) and never larger for one scaled up (0 → 0 must not vouch for anything up to 50).
+            if abs(value - candidate) <= NUMBER_TOLERANCE * max(abs(candidate), min(scale, 1.0)):
                 return True
     return False
 

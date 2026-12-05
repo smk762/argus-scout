@@ -140,6 +140,17 @@ def test_a_scaled_down_fact_vouches_only_for_numbers_near_it():
     assert not _supported(0.05, {12.0})
 
 
+def test_a_zero_or_tiny_fact_vouches_for_nothing_far_from_it():
+    """Scaled up, 0 stays 0 and 0.012 becomes 12: neither may widen the window to ±50."""
+    from argus_scout.narrative import _supported
+
+    assert not _supported(37.0, {0.0})  # "37 failed jobs" because some counter read 0
+    assert not _supported(42.0, {0.0})
+    assert not _supported(40.0, {0.012})  # 0.012 vouches for 12, not for 12±50
+    assert _supported(12.3, {0.012})  # 0.012 s as 12 ms, rounded
+    assert _supported(0.04, {0.0})  # zero still matches a number that rounds to it
+
+
 def test_unsupported_numbers_are_reported_as_written_and_kept_apart():
     found = unsupported_numbers("Counters read 1234567 and 1234568, and 1,500,000,000 bytes moved.", demo_facts())
     assert found == ["1234567", "1234568", "1,500,000,000"]
