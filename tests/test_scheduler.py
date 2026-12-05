@@ -562,3 +562,38 @@ async def test_json_poll_cleared_item_resolves_end_to_end(store):
     body = {"jobs": [{"summary": "laptop late"}]}
     await job()
     assert [e.summary for e in inbox.open()] == ["laptop late"]
+
+
+async def test_a_job_cancelled_before_it_starts_is_not_left_running():
+    clock, ran = FakeClock(T0), []
+    sched = make_scheduler(clock)
+    sched.add("j", recorder(clock, ran), Every(60))
+    assert await sched.tick() == ["j"]
+    task = sched._tasks["j"]
+    task.cancel()  # before its first step (as stop() can): _run's body never executes
+    await asyncio.gather(task, return_exceptions=True)
+    await asyncio.sleep(0)  # the done callback
+    assert not sched.jobs["j"].running and ran == []
+    assert sched.due() == ["j"]
+    assert await sched.run_now("j") and len(ran) == 1
+
+
+async def test_a_cancelled_copy_never_clears_the_flag_of_a_newer_one():
+    clock = FakeClock(T0)
+    sched = make_scheduler(clock)
+    gate = asyncio.Event()
+
+    async def job() -> None:
+        await gate.wait()
+
+    sched.add("j", job, Every(60))
+    first = sched._spawn("j")
+    first.cancel()
+    second = sched._spawn("j")  # a newer copy started before the old one's done callback ran
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert first.cancelled() and sched.jobs["j"].running
+    gate.set()
+    await second
+    await sched.drain()
+    assert not sched.jobs["j"].running

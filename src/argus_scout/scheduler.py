@@ -224,8 +224,15 @@ class Scheduler:
         job.running = True  # set before the task starts, so a second tick can't start another copy
         task = asyncio.get_running_loop().create_task(self._run(job), name=f"scout-job-{name}")
         self._tasks[name] = task
-        task.add_done_callback(lambda _t: self._forget_done())
+        task.add_done_callback(lambda t, job=job: self._task_done(job, t))
         return task
+
+    def _task_done(self, job: JobState, task: asyncio.Task[None]) -> None:
+        # A task cancelled before its first step never enters _run, so its except clause can't clear the flag.
+        # Clear it here unless a newer copy of the job has started since (it would own the flag).
+        if task.cancelled() and self._tasks.get(job.name) in (task, None):
+            job.running = False
+        self._forget_done()
 
     def _forget_done(self) -> None:
         for name, task in list(self._tasks.items()):
