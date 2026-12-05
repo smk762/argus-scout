@@ -416,10 +416,11 @@ async def test_concurrent_snapcast_plays_queue_and_leave_the_settings_as_they_we
 async def test_a_cancelled_play_holds_the_lock_until_its_writer_thread_stops(tmp_path, monkeypatch):
     import threading
 
-    state = {"writers": 0, "overlapped": False}
+    state = {"writers": 0, "overlapped": False, "entries": 0}
     entered = threading.Event()
 
     def fake_play(cfg, data, duration, stop=None):
+        state["entries"] += 1
         state["writers"] += 1
         state["overlapped"] |= state["writers"] > 1
         entered.set()
@@ -432,7 +433,7 @@ async def test_a_cancelled_play_holds_the_lock_until_its_writer_thread_stops(tmp
     monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
     channel = SnapcastChannel(snap_cfg(tmp_path / "x.fifo", restore_delay=0))
     first = asyncio.create_task(channel.play(speech(), message()))
-    await asyncio.to_thread(entered.wait, 2)
+    assert await asyncio.to_thread(entered.wait, 2), "the first play never reached its writer"
     entered.clear()
     second = asyncio.create_task(channel.play(speech(), message()))
     await asyncio.sleep(0)
@@ -440,7 +441,9 @@ async def test_a_cancelled_play_holds_the_lock_until_its_writer_thread_stops(tmp
     with pytest.raises(asyncio.CancelledError):
         await first
     assert state["writers"] == 0  # the cancelled play's writer finished before the play returned
-    await asyncio.to_thread(entered.wait, 2)
+    # The cancelled play released the lock: the second reaches its writer (a leaked lock would time out here).
+    assert await asyncio.to_thread(entered.wait, 2), "the second play never reached its writer"
+    assert state["entries"] == 2
     second.cancel()
     with pytest.raises(asyncio.CancelledError):
         await second
