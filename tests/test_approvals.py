@@ -247,7 +247,11 @@ def _deployed_offenders(rel: str, source: str) -> list[str]:
                 )
                 if not literal:
                     out.append(where)
-        if isinstance(node, ast.Name) and node.id == "CARRIED_OUT" and not isinstance(parents.get(node), ast.alias):
+        # Renamed on import, every later use would hide under another name: refuse the alias itself.
+        if isinstance(node, ast.alias) and node.name.split(".")[-1] == "CARRIED_OUT" and node.asname:
+            out.append(f"{rel}:{getattr(parents.get(node), 'lineno', 0)}")
+        # ``CARRIED_OUT`` and ``recommendations.CARRIED_OUT`` alike: the check is on the reference, whatever its form.
+        if isinstance(node, ast.Attribute | ast.Name) and _ref_name(node) == "CARRIED_OUT":
             parent = parents.get(node)
             read = isinstance(parent, ast.Compare) or (
                 isinstance(parent, ast.Call)
@@ -292,6 +296,11 @@ def test_no_code_path_sets_deployed():
         "transition(rec, next_status)",
         "t = rec.transition\nt(Status.APPROVED)",
         "move = rec.mark_deployed\nmove()",
+        "rec.status = recommendations.CARRIED_OUT",
+        "rec.status = Status.CARRIED_OUT",
+        "store.save_recommendation(rec, expected_status=models.CARRIED_OUT)",
+        "from argus_scout.recommendations import CARRIED_OUT as C\nrec.status = C",
+        "import argus_scout.recommendations.CARRIED_OUT as C",
     ],
 )
 def test_the_deployed_walker_bites(source):
@@ -303,6 +312,8 @@ def test_the_deployed_walker_bites(source):
     [
         "store.list_recommendations(CARRIED_OUT, limit=5)",
         "if rec.status == CARRIED_OUT: pass",
+        "store.list_recommendations(recommendations.CARRIED_OUT, limit=5)",
+        "if rec.status in recommendations.CARRIED_OUT: pass",
         "from argus_scout.recommendations import CARRIED_OUT",
         "rec.transition(Status.PROPOSED)",
     ],
