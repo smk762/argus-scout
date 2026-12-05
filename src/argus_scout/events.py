@@ -33,6 +33,24 @@ def clean_speech(value: Any) -> str | None:
     return text or None
 
 
+LINK_MAX = 2048
+LINK_SCHEMES = ("http://", "https://")
+
+
+def clean_link(value: Any) -> str | None:
+    """An event's ``link`` fit to store and pass on: text only, trimmed, at most :data:`LINK_MAX` characters,
+    and an ``http(s)`` URL. Anything else (a ``javascript:`` or ``data:`` URL, a number, a mapping) is dropped:
+    receivers may render the link as an anchor, and it is never worth refusing the event for."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or len(text) > LINK_MAX or not text.lower().startswith(LINK_SCHEMES):
+        return None
+    if any(unicodedata.category(ch).startswith("C") or ch.isspace() for ch in text):
+        return None
+    return text
+
+
 def parse_dt(value: Any) -> datetime | None:
     """An aware datetime from ISO text, a Unix timestamp or a datetime (naive is read as UTC)."""
     if value is None or value == "":
@@ -107,7 +125,7 @@ class StatusEvent:
             requires_ack=flag(raw.get("requires_ack"), False),
             quiet_exempt=flag(raw.get("quiet_exempt"), False),
             expires_at=parse_dt(raw.get("expires_at")),
-            link=raw.get("link") or None,
+            link=clean_link(raw.get("link")),
             schema_version=int(raw.get("schema_version") or SCHEMA_VERSION),
             payload=payload if isinstance(payload, dict) else {},
         )

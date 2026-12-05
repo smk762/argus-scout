@@ -33,7 +33,7 @@ Every source produces the same envelope. Only `summary` is required; the source 
 | `speech` | text | none | What to say aloud instead of `summary` when the event is spoken (a sentence written for the ear). Control characters stripped, one line, cut to 500 characters at a word. `speakable` still decides whether it is spoken at all. Not part of the event's identity: rewording it is not news. |
 | `requires_ack` | boolean | `false` | Always included in status updates until a person acks it. |
 | `quiet_exempt` | boolean | `false` | Gets through quiet hours. |
-| `link` | text | none | A URL for more detail. |
+| `link` | text | none | A URL for more detail: `http` or `https` only, at most 2048 characters. Anything else is dropped (the event is kept). |
 | `payload` | object | `{}` | Anything else, kept with the event. |
 | `schema_version` | positive integer | `1` | |
 
