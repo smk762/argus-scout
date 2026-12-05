@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from argus_scout.events import SPEECH_MAX, SUMMARY_MAX, StatusEvent
-from argus_scout.inbox import Inbox, InvalidEvent, Outcome, parse_envelope
+from argus_scout.inbox import Inbox, InvalidEvent, Outcome, normalise, parse_envelope
 from argus_scout.severity import Severity
 from argus_scout.store import SqliteStore
 
@@ -206,3 +206,31 @@ def test_from_dict_reads_text_flags_as_meant(value, expected):
     event = StatusEvent.from_dict(raw)
     assert (event.speakable, event.requires_ack, event.quiet_exempt) == (expected, expected, expected)
     assert StatusEvent.from_dict({"source": "nas", "summary": "x", "speakable": "maybe"}).speakable is True
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "javascript:alert(1)",
+        " JavaScript:alert(1)",
+        "data:text/html,<script>x</script>",
+        "ftp://host/file",
+        "/relative/path",
+        "https://ok.example/a b",
+        "https://ok.example/\x00",
+        "https://" + "a" * 2048,
+        42,
+        {"href": "https://ok.example"},
+        ["https://ok.example"],
+    ],
+)
+def test_a_link_that_is_not_an_http_url_is_dropped(link):
+    event = StatusEvent.from_dict({"source": "ci", "summary": "Build failed", "link": link})
+    assert event.link is None
+    event.link = link  # a source building the dataclass directly is cleaned on ingest
+    assert normalise(event, now=datetime(2026, 6, 1, tzinfo=UTC)).link is None
+
+
+def test_an_http_link_is_kept_trimmed():
+    event = StatusEvent.from_dict({"source": "ci", "summary": "x", "link": "  https://ci.example/run/7  "})
+    assert event.link == "https://ci.example/run/7"

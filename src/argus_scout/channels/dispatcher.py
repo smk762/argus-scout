@@ -278,17 +278,24 @@ class Dispatcher:
             return held(rule)
         if isinstance(self.synthesiser, NullSynthesiser):  # nothing would be synthesised: charge no tts unit
             return held("no speech synthesiser")
+        # The speak unit is reserved here, before any await, so concurrent deliveries can't all pass a check on
+        # the last one; it is given back below if nothing ends up spoken. The tts unit is spent on any attempt.
+        reserved = False
         if self.budget is not None:
             try:
-                within = self.budget.available("speak") and self.budget.try_consume("tts")
+                reserved = self.budget.try_consume("speak")
+                within = reserved and self.budget.try_consume("tts")
             except Exception:  # noqa: BLE001 — a budget that can't answer holds voice back, never text
                 log.exception("dispatch.budget_failed", key=message.key)
+                self._refund_speak(reserved, message)
                 return held("budget: unavailable")
             if not within:
+                self._refund_speak(reserved, message)
                 return held("budget: daily speech limit reached")
         try:
             audio = await self._synthesise(message)
         except Exception as exc:  # noqa: BLE001 — a synthesis failure fails voice, not text
+            self._refund_speak(reserved, message)
             error = "speech synthesis timed out" if isinstance(exc, TimeoutError) else f"speech synthesis failed: {exc}"
             permanent = bool(getattr(exc, "permanent", False))
             log.warning("dispatch.synthesis_failed", key=message.key, error=error, permanent=permanent)
@@ -301,17 +308,30 @@ class Dispatcher:
                 failures.append(failure)
             return failures
         if audio is None:
+            self._refund_speak(reserved, message)
             return held("no speech synthesiser")
         report.synthesised = True
-        results = list(
-            await asyncio.gather(*(self._run(b, message, lambda b=b: b.channel.play(audio, message)) for b in voice))  # type: ignore[attr-defined]
-        )
-        if self.budget is not None and any(r.status == "sent" for r in results):
-            try:
-                self.budget.try_consume("speak")
-            except Exception:  # noqa: BLE001 — the speech already went out; its results stand
-                log.exception("dispatch.budget_failed", key=message.key)
+        try:
+            results = list(
+                await asyncio.gather(
+                    *(self._run(b, message, lambda b=b: b.channel.play(audio, message)) for b in voice)
+                )  # type: ignore[attr-defined]
+            )
+        except BaseException:
+            self._refund_speak(reserved, message)
+            raise
+        if not any(r.status == "sent" for r in results):
+            self._refund_speak(reserved, message)
         return results
+
+    def _refund_speak(self, reserved: bool, message: Delivery) -> None:
+        """Give back the speak unit :meth:`_speak` reserved, when nothing was spoken."""
+        if not reserved or self.budget is None:
+            return
+        try:
+            self.budget.refund("speak")
+        except Exception:  # noqa: BLE001 — a refund that fails overcounts; it never stops delivery
+            log.exception("dispatch.budget_failed", key=message.key)
 
     async def deliver(
         self, message: Delivery, *, force: bool = False, only: Iterable[str] | None = None

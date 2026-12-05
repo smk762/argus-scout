@@ -320,6 +320,10 @@ class Store(Protocol):
         """Raise each count to at least the given one (importing an old ``usage.json``)."""
         ...
 
+    def refund_usage(self, day: str, kind: str) -> int:
+        """Take back one ``kind`` charged on ``day``, never below zero. Returns the count after."""
+        ...
+
     # -- counts for /metrics ------------------------------------------------------------
     def recommendation_counts(self) -> dict[Status, int]: ...
 

@@ -105,7 +105,7 @@ class HeartbeatPolicy:
     path: str = ""
     file_loaded: bool = False
     file_error: str | None = None
-    # dotted key → "default" | "file"
+    # dotted key → "default" | "file"; a file's ``reannounce.<severity>`` and ``sources.<name>`` keys appear only when set
     origin: dict[str, str] = field(default_factory=lambda: dict.fromkeys(ORIGIN_KEYS, "default"))
 
     def source_rule(self, source: str) -> tuple[SourceRule, str]:
@@ -144,8 +144,8 @@ class HeartbeatPolicy:
 
 def _int(value: Any, key: str) -> int | None:
     """``value`` as a whole number, or ``None`` (logged) when it isn't one: a bad value keeps the base's."""
-    if isinstance(value, bool):
-        value = None
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        value = None  # int() would turn True into 1 and truncate 0.5 to 0: neither is the number written
     try:
         return int(value)
     except (TypeError, ValueError, OverflowError):
@@ -206,6 +206,7 @@ def apply_overrides(base: HeartbeatPolicy, data: dict[str, Any]) -> HeartbeatPol
         after = _int(seconds, f"reannounce.{sev}") if name and seconds else None
         if name and after is not None and after > 0:
             policy.reannounce_after[name] = after
+            mark(f"reannounce.{name}")
 
     for source, raw in section("sources").items():
         raw = raw if isinstance(raw, dict) else {}
@@ -215,6 +216,7 @@ def apply_overrides(base: HeartbeatPolicy, data: dict[str, Any]) -> HeartbeatPol
             channel = "voice"
         min_sev = _sev(raw.get("min_severity"), "") or None
         policy.sources[str(source)] = SourceRule(channel=channel, min_severity=min_sev)  # type: ignore[arg-type]
+        mark(f"sources.{source}")
     return policy
 
 

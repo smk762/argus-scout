@@ -918,3 +918,51 @@ async def test_an_overlapping_forced_delivery_keeps_the_other_ones_claim():
     gates[1].set()
     await forced
     assert dispatcher._inflight == {}
+
+
+async def test_concurrent_deliveries_never_speak_past_the_daily_speak_cap():
+    """The speak unit is reserved before synthesis: two deliveries racing for the last one speak once."""
+    from argus_scout.budget import DailyBudget
+
+    budget = DailyBudget({"speak": 1})
+    release = asyncio.Event()
+
+    class SlowSynth(FakeSynth):
+        async def synthesise(self, text, message):
+            await release.wait()
+            return await super().synthesise(text, message)
+
+    speaker, synth = Speaker(), SlowSynth()
+    dispatcher = Dispatcher([bound(speaker, "kitchen")], synthesiser=synth, gates=OpenGates(), budget=budget)
+    first = asyncio.create_task(dispatcher.deliver(Delivery.from_report(report(1))))
+    second = asyncio.create_task(dispatcher.deliver(Delivery.from_report(report(2))))
+    await asyncio.sleep(0)
+    release.set()
+    results = await asyncio.gather(first, second)
+    assert len(speaker.played) == 1 and len(synth.calls) == 1
+    assert sorted(r.get("kitchen").status for r in results) == ["sent", "suppressed"]
+    assert budget.used("speak") == 1
+
+
+@pytest.mark.parametrize("failure", ["synth", "speaker"])
+async def test_a_reserved_speak_unit_is_given_back_when_nothing_is_spoken(failure):
+    from argus_scout.budget import DailyBudget
+
+    budget = DailyBudget({"speak": 1, "tts": 5})
+    speaker = Speaker("raise" if failure == "speaker" else "ok")
+    dispatcher = Dispatcher(
+        [bound(speaker, "kitchen")], synthesiser=FakeSynth(fail=failure == "synth"), gates=OpenGates(), budget=budget
+    )
+    result = await dispatcher.deliver(Delivery.from_report(report()))
+    assert result.get("kitchen").status == "failed"
+    assert budget.used("speak") == 0 and budget.used("tts") == 1  # the synthesis attempt is still charged
+
+
+def test_store_refund_never_goes_below_zero(tmp_path):
+    from argus_scout.store import SqliteStore
+
+    store = SqliteStore(":memory:")
+    assert store.consume_usage("2026-06-01", "speak", 1) == (True, 1)
+    assert store.refund_usage("2026-06-01", "speak") == 0
+    assert store.refund_usage("2026-06-01", "speak") == 0
+    assert store.refund_usage("2026-06-01", "never") == 0

@@ -942,6 +942,12 @@ class SqliteStore:
                 [(day, str(kind), max(0, int(n))) for kind, n in counts.items()],
             )
 
+    def refund_usage(self, day: str, kind: str) -> int:
+        with self._tx() as conn:
+            conn.execute("UPDATE usage_counts SET used = MAX(used - 1, 0) WHERE day = ? AND kind = ?", (day, kind))
+            row = conn.execute("SELECT used FROM usage_counts WHERE day = ? AND kind = ?", (day, kind)).fetchone()
+        return row["used"] if row else 0
+
     # -- verification after deploy ---------------------------------------------------------
     @staticmethod
     def _verification(r: sqlite3.Row) -> Verification:

@@ -176,3 +176,23 @@ def test_a_bad_number_keeps_the_base_value_and_the_other_overrides():
     policy = apply_overrides(HeartbeatPolicy(), data)
     assert policy.report_max_items == 4 and policy.report_min_severity == "warning"
     assert policy.reannounce_after == {"notice": 600} and policy.voice_on_change_only is False
+
+
+@pytest.mark.parametrize("value", [0.5, 2.9, True])
+def test_a_fractional_or_boolean_number_keeps_the_base_value(value):
+    policy = apply_overrides(HeartbeatPolicy(), {"report": {"max_items": value}, "reannounce": {"warning": value}})
+    assert policy.report_max_items == 4 and policy.origin["report.max_items"] == "default"
+    assert policy.reannounce_after == {}
+
+
+def test_a_whole_float_is_a_whole_number():
+    policy = apply_overrides(HeartbeatPolicy(), {"report": {"max_items": 6.0}, "reannounce": {"warning": 3600.0}})
+    assert policy.report_max_items == 6 and policy.reannounce_after == {"warning": 3600}
+
+
+def test_reannounce_and_source_overrides_record_their_origin():
+    data = {"reannounce": {"warning": 3600}, "sources": {"energy": {"channel": "text"}}}
+    policy = apply_overrides(HeartbeatPolicy(), data)
+    assert policy.origin["reannounce.warning"] == "file"
+    assert policy.origin["sources.energy"] == "file"
+    assert policy.to_dict()["origin"]["sources.energy"] == "file"
