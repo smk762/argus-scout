@@ -42,7 +42,8 @@ services:
   simulator:  # nosemgrep: service-peer-label  demo fixture: simulates the house scout watches; not a suite service
     image: python:3.13.5-slim
     restart: unless-stopped
-    command: ["python", "/app/simulator.py", "--port", "9101", "--tariff", "/config/tariff.yaml"]
+    # All interfaces inside the container, for Prometheus; published on loopback only (no auth on /scenario/).
+    command: ["python", "/app/simulator.py", "--host", "0.0.0.0", "--port", "9101", "--tariff", "/config/tariff.yaml"]
     user: ${SCOUT_USER:-0:0}
     ports:
       - "${SIMULATOR_PUBLISH:-127.0.0.1:9101}:9101"   # demo.sh switches scenarios here

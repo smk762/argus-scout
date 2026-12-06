@@ -23,11 +23,13 @@ Guardrails, which no rule can override:
 from __future__ import annotations
 
 import re
+import re._constants as _sre  # re's own parser and opcodes, to vet a rule's regex (see check_pattern)
 import threading
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from re._parser import parse as _sre_parse
 from typing import Any, Literal, Protocol
 from uuid import uuid4
 
@@ -65,6 +67,47 @@ def guardrail_block(rec: Recommendation) -> str | None:
     if impact_level(rec) == "high":
         return "high impact"
     return None
+
+
+def _nested_repeat(items: Any, inside_unbounded: bool = False) -> bool:
+    """Whether a parsed pattern repeats, without bound, something that itself repeats a variable number of times."""
+    for op, av in items:
+        if op in (_sre.MAX_REPEAT, _sre.MIN_REPEAT):
+            low, high, inner = av
+            if inside_unbounded and high != low:
+                return True
+            if _nested_repeat(inner, inside_unbounded or high == _sre.MAXREPEAT):
+                return True
+        elif op is _sre.SUBPATTERN:
+            if _nested_repeat(av[-1], inside_unbounded):
+                return True
+        elif op is _sre.BRANCH:
+            if any(_nested_repeat(branch, inside_unbounded) for branch in av[1]):
+                return True
+        elif op in (_sre.ASSERT, _sre.ASSERT_NOT):
+            if _nested_repeat(av[1], inside_unbounded):
+                return True
+        # ATOMIC_GROUP and POSSESSIVE_REPEAT never backtrack into: what they hold is safe to repeat.
+    return False
+
+
+def check_pattern(pattern: str) -> str:
+    """``pattern`` if it is a regex a rule may use, else :class:`ValueError`.
+
+    A rule's pattern runs against every proposal, in the analysis cycle, and Python's ``re`` has no timeout, so one
+    that backtracks catastrophically would stall scout. A repeat inside an unbounded repeat (``(a+)+``,
+    ``(\\w+\\s?)*``, ``(.*,)*``) is the usual cause, and is refused. Overlapping alternatives (``(a|a)*``) are not
+    caught; patterns are capped in length where they come in over HTTP."""
+    try:
+        parsed = _sre_parse(pattern)
+    except re.error as exc:
+        raise ValueError(f"not a valid regular expression: {exc}") from None
+    if _nested_repeat(parsed):
+        raise ValueError(
+            f"{pattern!r} repeats a repeat (like (a+)+), which can take exponential time; "
+            "use a possessive (a++) or atomic group, or a simpler pattern"
+        )
+    return pattern
 
 
 def _level(value: Any, default: str, allowed: tuple[str, ...]) -> str:
@@ -115,7 +158,7 @@ class StandingRule:
             raise ValueError(f"scope must be analyzer or until, got {scope!r}")
         for key in ("title_pattern", "action_pattern"):
             if raw.get(key):
-                re.compile(str(raw[key]))
+                check_pattern(str(raw[key]))
         rule = cls(
             # ``rule_id`` is what ``to_dict`` writes, so a dumped rule pasted into the file keeps its id.
             rule_id=str(raw.get("id") or raw.get("rule_id") or f"file-{index}"),
@@ -132,6 +175,10 @@ class StandingRule:
         )
         if rule.scope == "until" and rule.expires_at is None:
             raise ValueError("scope 'until' needs expires_at")
+        # A rule says what it covers. With no selector at all (a bare id, or one whose keys are misspelt, which are
+        # ignored) it would approve every low-impact proposal: ``analyzer: "*"`` says so on purpose.
+        if not any(raw.get(key) for key in ("analyzer", "title_pattern", "title_exact", "action_pattern")):
+            raise ValueError('names no analyzer, title or action to match; for every analyzer, say analyzer: "*"')
         return rule
 
     @classmethod
@@ -287,7 +334,7 @@ class StandingApprovals:
         if scope == "until" and expires_at is None:
             raise ValueError("scope 'until' needs an expiry")
         if title_pattern:
-            re.compile(title_pattern)
+            check_pattern(title_pattern)
         rule = StandingRule(
             rule_id=f"api-{uuid4().hex[:8]}",
             scope=scope,

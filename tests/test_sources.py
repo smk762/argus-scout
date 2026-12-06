@@ -295,6 +295,31 @@ async def test_poll_once_through_argus_cortex_net_reaches_a_lan_host():
         await poll_once(redirecting, environ={"ALERTS_AUTH": "x"}, fetcher=fetcher)
 
 
+@pytest.mark.parametrize(
+    "location",
+    [
+        "http://status.lan:22/",  # the configured host, another port
+        "http://status.lan/",  # the configured host, the default port (80, not the configured 9093)
+    ],
+)
+async def test_a_redirect_off_the_configured_host_and_port_must_pass_the_public_address_rule(location):
+    """Only the configured host *and port* skip the public-address rule. A hop to any other port, on the same LAN
+    host included, is checked again; here it resolves to a private address and is refused."""
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/redirect":
+            return httpx.Response(302, headers={"location": location})
+        return httpx.Response(200, json=ALERTS)
+
+    fetcher = functools.partial(afetch, transport=httpx.MockTransport(handler), resolve=lambda host, port: ["10.0.0.5"])
+    redirecting = POLL.model_copy(update={"url": "http://status.lan:9093/redirect"})
+    with pytest.raises(SourceError, match="non-public address"):
+        await poll_once(redirecting, environ={"ALERTS_AUTH": "x"}, fetcher=fetcher)
+    assert len(seen) == 1  # the hop was refused before any request went to it
+
+
 def test_allow_host():
     assert allow_host("https://status.example/x") == "status.example:443"
     assert allow_host("http://Status.lan/x") == "status.lan:80"
@@ -504,7 +529,7 @@ def test_json_poll_maps_a_feeds_spoken_sentence_onto_speech():
     assert event.speech == "Said aloud"
 
 
-@pytest.mark.parametrize("interval", [float("inf"), float("nan"), 1e20, -5, 0, True, "soon"])
+@pytest.mark.parametrize("interval", [float("inf"), float("nan"), 1e20, 10**400, -(10**400), -5, 0, True, "soon"])
 def test_a_poller_interval_the_scheduler_cannot_use_fails_its_entry(plugin_module, interval):
     import importlib
     from types import SimpleNamespace

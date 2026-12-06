@@ -9,6 +9,10 @@ tariff-shift scenario works whatever time of day the demo runs.
     curl -X POST localhost:9101/scenario/peak-batch     # normal | peak-batch | gpu-hot | gpu-critical
     curl localhost:9101/metrics
 
+**Anyone who reaches the port can switch the scenario**, and so change what scout reads and reports: there is no
+token. It listens on loopback unless told otherwise. compose.demo.yaml passes ``--host 0.0.0.0`` so Prometheus can
+scrape it over the compose network, and publishes the port on loopback only. Never expose it beyond the demo.
+
 Metric names match what real exporters publish and what the demo's signal rules query:
 ``load_power_watts{load,shiftable}`` (a smart plug or power meter), ``home_energy_kwh_total`` (the house
 meter), ``DCGM_FI_DEV_GPU_TEMP`` / ``DCGM_FI_DEV_GPU_UTIL`` (NVIDIA's dcgm-exporter). Standard library only.
@@ -176,12 +180,16 @@ def handler_for(house: House) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
-def main() -> None:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--host", default="127.0.0.1", help="loopback by default: POST /scenario/ has no auth")
     parser.add_argument("--port", type=int, default=9101)
     parser.add_argument("--tariff", type=Path, help="write the demo tariff here (scout's files.tariff)")
-    args = parser.parse_args()
+    return parser.parse_args(argv)
+
+
+def main() -> None:
+    args = parse_args()
     house = House(args.tariff)
     server = ThreadingHTTPServer((args.host, args.port), handler_for(house))
     print(f"demo simulator on {args.host}:{args.port}, scenario {house.scenario}", flush=True)

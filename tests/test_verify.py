@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from api_helpers import AUTH, NOW, TOKEN, make_app, scout_client
@@ -135,13 +136,36 @@ def test_a_condition_that_never_stopped_is_not_fixed_even_when_first_seen_after_
     assert v.verdict == NOT_FIXED
 
 
-def test_a_missing_rule_or_key_is_inconclusive(store, clock):
-    removed = deployed(store, clock)
+def test_a_missing_key_is_inconclusive_at_once(store, clock):
     unkeyed = deployed(store, clock, key="")
     clock.advance(minutes=15)
-    decided = {v.rec_id: v for v in Verifier(store, clock=clock).run(answered(), [])}
-    assert decided[removed.id].verdict == INCONCLUSIVE and "no longer in the signals file" in decided[removed.id].detail
-    assert decided[unkeyed.id].verdict == INCONCLUSIVE and "not raised from a signal" in decided[unkeyed.id].detail
+    [v] = Verifier(store, clock=clock).run(answered(), [])
+    assert (v.rec_id, v.verdict) == (unkeyed.id, INCONCLUSIVE) and "not raised from a signal" in v.detail
+
+
+def test_a_rule_still_missing_when_the_window_ends_is_inconclusive(store, clock):
+    removed = deployed(store, clock)
+    verifier = Verifier(store, clock=clock)
+    clock.advance(minutes=15)
+    assert verifier.run(answered(), []) == []  # one cycle without the rule decides nothing
+    end = T0 + DEFAULT_WINDOWS[Severity.WARNING]
+    decided = []
+    while clock() < end:
+        clock.advance(minutes=15)
+        decided += verifier.run(answered(), [])
+    [v] = decided
+    assert (v.rec_id, v.verdict) == (removed.id, INCONCLUSIVE) and "no longer in the signals file" in v.detail
+
+
+def test_a_rule_missing_for_one_reload_does_not_end_the_watch(store, clock):
+    rec = deployed(store, clock)
+    verifier = Verifier(store, clock=clock)
+    decided = watch(verifier, clock, lambda i: answered(), until=T0 + timedelta(minutes=15))
+    clock.advance(minutes=15)
+    decided += verifier.run(answered(), [])  # the signals file was briefly without the rule
+    decided += watch(verifier, clock, lambda i: answered(), until=T0 + timedelta(hours=2))  # RULES' verify_for
+    [v] = decided
+    assert (v.rec_id, v.verdict) == (rec.id, VERIFIED)
 
 
 def test_a_verdict_survives_a_restart_and_is_computed_once(tmp_path, clock):
@@ -164,6 +188,9 @@ def test_the_window_comes_from_the_rule_or_the_severity_and_is_never_shorter_tha
     assert window_for(rule(), Severity.CRITICAL) == timedelta(hours=24)
     assert window_for(rule(verify_for="30m"), Severity.CRITICAL) == timedelta(minutes=30)
     assert window_for(rule(verify_for="30m", **{"for": "2h"}), Severity.NOTICE) == timedelta(hours=2)
+    # A rule type whose ``for`` is unset (None) gets no floor, rather than failing the comparison.
+    unset = SimpleNamespace(verify_for=None, for_=None)
+    assert window_for(unset, Severity.NOTICE) == DEFAULT_WINDOWS[Severity.NOTICE]
 
 
 def test_not_fixed_raises_nothing_itself_the_rules_hits_do(store, clock):
@@ -315,6 +342,16 @@ async def test_a_verdict_decided_while_a_briefing_is_composed_is_in_the_next_one
     clock.advance(hours=1)
     second = await narrator(store, clock=clock).report("morning", use_llm=False)
     assert second.meta["facts"]["checked"] == [f"check:{rec.id}"]
+
+
+async def test_a_verdict_decided_after_the_facts_were_gathered_is_in_one_briefing_only(store, clock):
+    rec = checked(store, clock, verdict_hit=True)
+    decided = store.get_verification(rec.id).decided_at
+    gathered = decided - timedelta(seconds=1)  # the facts' instant: the verdict landed just after it
+    assert narrator(store, clock=clock).checked_since("morning", gathered) == []
+    clock.advance(hours=1)
+    report = await narrator(store, clock=clock).report("morning", use_llm=False)
+    assert report.meta["facts"]["checked"] == [f"check:{rec.id}"]
 
 
 SIGNALS = """

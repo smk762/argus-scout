@@ -8,8 +8,9 @@ counted from when the person recorded it deployed. One verdict, written once (:c
 - ``not_fixed``: the key hit again in the window (or had never stopped). The reading is reported against the
   peak before the deploy.
 - ``verified``: the window ended with no hit, and the rule was answered for all but :data:`MAX_UNKNOWN_SHARE` of it.
-- ``inconclusive``: the rule was unknown for more of the window than that, the rule left the signals file, or the
-  recommendation has no key.
+- ``inconclusive``: the rule was unknown for more of the window than that, the rule had left the signals file when
+  the window ended, or the recommendation has no key. A cycle without the rule counts as unknown time, so a rule
+  missing for one reload of the file doesn't end the watch early.
 
 **Unknown is never verified.** Time the rule was unknown counts against the window, never toward a clean one, and
 so does time scout wasn't looking: an answered cycle vouches for at most :data:`MAX_STEP` before it.
@@ -57,7 +58,7 @@ WATCH_LIMIT = 500
 
 def window_for(rule: RuleBase, severity: Severity) -> timedelta:
     window = rule.verify_for or DEFAULT_WINDOWS[severity]
-    return max(window, getattr(rule, "for_", timedelta(0)))
+    return max(window, getattr(rule, "for_", None) or timedelta(0))
 
 
 def _worst(hits: Iterable[SignalHit]) -> dict[str, SignalHit]:
@@ -113,9 +114,6 @@ class Verifier:
 
         if not rec.key:
             return decide(INCONCLUSIVE, "not raised from a signal, so there is nothing to watch")
-        if rule is None:
-            return decide(INCONCLUSIVE, f"rule {rec.analyzer} is no longer in the signals file")
-
         end = watch.ends_at
         hit = hits.get(rec.key)
         if hit is not None and (now <= end or hit.since <= end):
@@ -128,11 +126,14 @@ class Verifier:
         # Account for the time since the last check, up to the window's end.
         until = min(now, end)
         step = max(until - watch.checked_at, timedelta(0))
-        vouched = min(step, MAX_STEP) if rule.name in answered else timedelta(0)
+        # A cycle without the rule answers nothing: its time is unknown, like a rule that couldn't be evaluated.
+        vouched = min(step, MAX_STEP) if rule is not None and rule.name in answered else timedelta(0)
         watch.unknown += step - vouched
         watch.checked_at = max(until, watch.checked_at)
         if now < end:
             return watch
+        if rule is None:
+            return decide(INCONCLUSIVE, f"rule {rec.analyzer} is no longer in the signals file")
         if watch.unknown > watch.window * MAX_UNKNOWN_SHARE:
             return decide(
                 INCONCLUSIVE,

@@ -165,8 +165,9 @@ def _check_bound(name: str, plugin: Source, cfg: Any) -> None:
     usable = (
         not isinstance(interval, bool)
         and isinstance(interval, int | float)
-        and math.isfinite(interval)
+        # The range first: an int too big for a float (10**400) is refused here, before isfinite would overflow.
         and 0 < interval <= MAX_POLL_INTERVAL
+        and math.isfinite(interval)
     )
     if isinstance(plugin, PollingSource) and interval is not None and not usable:
         raise TypeError(f"interval must be a positive number of seconds, got {interval!r}")

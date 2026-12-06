@@ -968,13 +968,17 @@ class Narrator:
     def checked_since(self, kind: str, now: datetime) -> list[Checked]:
         """Verdicts decided since the last report of ``kind`` gathered its facts (or the last day, before the
         first). That report's ``meta.checked_until``, not its ``generated_at``: a verdict decided while it was being
-        composed (a slow model call) is in neither its facts nor, counted from when it was stored, the next."""
+        composed (a slow model call) is in neither its facts nor, counted from when it was stored, the next.
+        The window ends at ``now``, the instant stored as this report's ``checked_until``: a verdict decided after it
+        waits for the next report rather than landing in both."""
         last = self.store.latest_report(kind)
         since = now - CHECKED_LOOKBACK
         if last is not None:
             since = parse_dt(last.meta.get("checked_until")) or last.generated_at
         found = []
         for verification in self.store.verifications_since(since):
+            if verification.decided_at is None or verification.decided_at > now:
+                continue
             rec = self.store.get_recommendation(verification.rec_id)
             if rec is not None:
                 found.append(Checked(rec, verification))

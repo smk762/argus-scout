@@ -41,6 +41,8 @@ def _command() -> list[str]:
 
 def _resolve(target: str):
     module, _, attr = target.partition(":")
+    # The target comes from the Dockerfile or pyproject.toml: import it only if it is this package's own module.
+    assert module == "argus_scout" or module.startswith("argus_scout."), f"{target} is not an argus_scout target"
     obj = importlib.import_module(module)
     for part in attr.split("."):
         obj = getattr(obj, part)

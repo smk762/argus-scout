@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from argus_scout.events import SPEECH_MAX, SUMMARY_MAX, StatusEvent
+from argus_scout.events import SPEECH_MAX, SUMMARY_MAX, StatusEvent, parse_dt
 from argus_scout.inbox import Inbox, InvalidEvent, Outcome, normalise, parse_envelope
 from argus_scout.severity import Severity
 from argus_scout.store import SqliteStore
@@ -234,3 +234,12 @@ def test_a_link_that_is_not_an_http_url_is_dropped(link):
 def test_an_http_link_is_kept_trimmed():
     event = StatusEvent.from_dict({"source": "ci", "summary": "x", "link": "  https://ci.example/run/7  "})
     assert event.link == "https://ci.example/run/7"
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), 1e300, -(10**20)])
+def test_parse_dt_refuses_an_unusable_timestamp_with_value_error(value):
+    """A NaN, infinite or out-of-range number raises ValueError like bad text, never OverflowError or OSError, and
+    never ``None``: absent would read as "no expiry" for a rule's expires_at."""
+    with pytest.raises(ValueError, match="not a usable Unix timestamp"):
+        parse_dt(value)
+    assert parse_dt(0) == datetime(1970, 1, 1, tzinfo=UTC) and parse_dt(None) is None

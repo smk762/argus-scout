@@ -52,13 +52,20 @@ def clean_link(value: Any) -> str | None:
 
 
 def parse_dt(value: Any) -> datetime | None:
-    """An aware datetime from ISO text, a Unix timestamp or a datetime (naive is read as UTC)."""
+    """An aware datetime from ISO text, a Unix timestamp or a datetime (naive is read as UTC); ``None`` for nothing.
+
+    A value that is there but unusable raises :class:`ValueError`, never ``None``: callers refuse it (the inbox, a
+    rule's ``expires_at``) rather than reading it as absent, which for an expiry would mean never. A NaN, infinite
+    or out-of-range timestamp raises the same ``ValueError`` as bad text, not ``OverflowError`` or ``OSError``."""
     if value is None or value == "":
         return None
     if isinstance(value, datetime):
         return value if value.tzinfo else value.replace(tzinfo=UTC)
     if isinstance(value, int | float):
-        return datetime.fromtimestamp(value, tz=UTC)
+        try:
+            return datetime.fromtimestamp(value, tz=UTC)
+        except (OverflowError, OSError, ValueError) as exc:
+            raise ValueError(f"not a usable Unix timestamp: {value!r}") from exc
     dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 

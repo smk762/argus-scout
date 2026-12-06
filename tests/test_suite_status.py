@@ -166,17 +166,29 @@ NETWORK_PACKAGES = {"httpx", "socket", "urllib3", "requests", "aiohttp", "websoc
 NETWORK_MODULES = ("argus_cortex.net", "urllib.request", "http.client")
 
 
+DYNAMIC_IMPORTS = {"import_module", "__import__"}
+
+
 def network_imports(source: str) -> set[str]:
     """Every module ``source`` imports that is a network client. ``from pkg import name`` counts as both ``pkg``
-    and ``pkg.name``, so ``from argus_cortex import net`` is caught as well as ``import argus_cortex.net``."""
+    and ``pkg.name``, so ``from argus_cortex import net`` is caught as well as ``import argus_cortex.net``.
+
+    An import by name (``importlib.import_module``, ``__import__``) could load anything, so it fails closed: it is
+    reported as ``<import_module>`` or ``<__import__>`` whatever it names. The suite modules need neither."""
     names: set[str] = set()
+    dynamic: set[str] = set()
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
             names |= {a.name for a in node.names}
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
             names |= {module} | {f"{module}.{a.name}" for a in node.names}
-    return {
+        elif isinstance(node, ast.Call):
+            func = node.func
+            called = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
+            if called in DYNAMIC_IMPORTS:
+                dynamic.add(f"<{called}>")
+    return dynamic | {
         n
         for n in names
         if n.split(".")[0] in NETWORK_PACKAGES or any(n == m or n.startswith(m + ".") for m in NETWORK_MODULES)
@@ -200,6 +212,9 @@ def test_the_suite_modules_have_no_network_client_of_their_own():
         "import http.client",
         "from httpx import AsyncClient",
         "import socket",
+        'importlib.import_module("requests")',
+        "from importlib import import_module\nimport_module(name)",
+        '__import__("urllib.request")',
     ],
 )
 def test_the_network_import_check_bites(source):
@@ -314,8 +329,9 @@ async def test_events_for_down_degraded_version_change_and_skew():
         "down": ["forge on alpha is down"],
         "health": ["curator on alpha is not healthy", "mask on alpha is not healthy"],
         "version": ["lens on alpha changed version from 0.14.2 to 0.15.0"],
-        "skew": ["lens runs different versions: 0.14.2 on beta, 0.15.0 on alpha"],
+        "skew": ["lens runs different versions"],
     }
+    assert events["skew"][0].body_md.endswith(": 0.14.2 on beta, 0.15.0 on alpha.")
     assert {k: v[0].severity for k, v in events.items()} == {
         "down": Severity.WARNING,
         "health": Severity.WARNING,

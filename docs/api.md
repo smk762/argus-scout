@@ -97,7 +97,7 @@ rule from the recommendation being approved. Its fields are what
 |---|---|---|
 | `scope` | yes | `analyzer`: matching proposals from this analyzer until the rule is deleted (or until `until`, if given). `until`: the same, but `until` is required. A one-off is a plain approve: omit `standing`. |
 | `until` | for `scope: until` | When the rule expires: an ISO 8601 time with a UTC offset, in the future. |
-| `title_pattern` | no | A regex (case-insensitive, up to 200 characters) the title must contain. Without it the rule matches this recommendation's title exactly (after normalising case and punctuation). |
+| `title_pattern` | no | A regex (case-insensitive, up to 200 characters) the title must contain. One that repeats a repeat, like `(a+)+`, is refused (422): it can backtrack for exponential time. Without it the rule matches this recommendation's title exactly (after normalising case and punctuation). |
 | `max_impact` | no | `low` or `medium`; defaults to this recommendation's impact. `high` is never allowed. |
 
 The rule also takes the recommendation's analyzer and confidence (a proposal must be at least as confident), and

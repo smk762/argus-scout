@@ -208,13 +208,19 @@ def apply_overrides(base: HeartbeatPolicy, data: dict[str, Any]) -> HeartbeatPol
             policy.reannounce_after[name] = after
             mark(f"reannounce.{name}")
 
-    for source, raw in section("sources").items():
+    # ``*`` first, so a source's bad min_severity below can fall back to the file's wildcard as well as the base's.
+    for source, raw in sorted(section("sources").items(), key=lambda kv: str(kv[0]) != "*"):
         raw = raw if isinstance(raw, dict) else {}
         channel = str(raw.get("channel") or "voice").lower()
         if channel not in CHANNELS:
             log.warning("heartbeat.policy_bad_channel", source=source, channel=channel)
             channel = "voice"
-        min_sev = _sev(raw.get("min_severity"), "") or None
+        written = raw.get("min_severity")
+        min_sev = _sev(written, "") or None
+        if min_sev is None and written not in (None, ""):
+            # A typo keeps the threshold that applied without this entry, never quietly widens to the report's.
+            min_sev = policy.source_rule(str(source))[0].min_severity
+            log.warning("heartbeat.policy_bad_value", key=f"sources.{source}.min_severity", value=repr(written)[:80])
         policy.sources[str(source)] = SourceRule(channel=channel, min_severity=min_sev)  # type: ignore[arg-type]
         mark(f"sources.{source}")
     return policy
