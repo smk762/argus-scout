@@ -196,3 +196,19 @@ def test_reannounce_and_source_overrides_record_their_origin():
     assert policy.origin["reannounce.warning"] == "file"
     assert policy.origin["sources.energy"] == "file"
     assert policy.to_dict()["origin"]["sources.energy"] == "file"
+
+
+@pytest.mark.parametrize("typo", ["Hgh", "loud", 3])
+def test_a_bad_source_min_severity_keeps_the_threshold_that_applied_without_it(typo):
+    base = apply_overrides(HeartbeatPolicy(), {"sources": {"ci": {"min_severity": "critical"}}})
+    policy = apply_overrides(base, {"sources": {"ci": {"min_severity": typo}}})
+    assert policy.sources["ci"].min_severity == "critical"  # the base's, not report.min_severity
+    # The file's own wildcard counts too, whatever order the file lists it in.
+    wild = apply_overrides(
+        HeartbeatPolicy(), {"sources": {"ci": {"min_severity": typo}, "*": {"min_severity": "warning"}}}
+    )
+    assert wild.sources["ci"].min_severity == "warning"
+    decision = explain(event(source="ci", severity="notice"), wild, now=NOW, quiet=False)
+    assert not decision.report and decision.rule == "sources.ci.min_severity=warning"
+    # Absent or null still means "use report.min_severity".
+    assert apply_overrides(base, {"sources": {"ci": {"min_severity": None}}}).sources["ci"].min_severity is None
