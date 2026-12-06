@@ -312,7 +312,7 @@ async def test_events_for_down_degraded_version_change_and_skew():
     events = by_condition(suite_events(await reading(prom), CFG))
     assert {k: [e.summary for e in v] for k, v in events.items()} == {
         "down": ["forge on alpha is down"],
-        "health": ["curator on alpha is degraded", "mask on alpha is still starting"],
+        "health": ["curator on alpha is not healthy", "mask on alpha is not healthy"],
         "version": ["lens on alpha changed version from 0.14.2 to 0.15.0"],
         "skew": ["lens runs different versions: 0.14.2 on beta, 0.15.0 on alpha"],
     }
@@ -322,6 +322,8 @@ async def test_events_for_down_degraded_version_change_and_skew():
         "version": Severity.INFO,
         "skew": Severity.NOTICE,
     }
+    curator, mask = events["health"]
+    assert curator.body_md.startswith("It is degraded: ") and mask.body_md.startswith("It is still starting: ")
     every = [e for found in events.values() for e in found]
     assert all(e.source == "suite" and e.event_id.startswith("suite:") for e in every)
     assert len({e.event_id for e in every}) == len(every)

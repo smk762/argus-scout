@@ -382,9 +382,13 @@ def suite_events(status: SuiteStatus, cfg: SuiteStatusSource) -> list[StatusEven
             add("down", service.key, sev.down, f"{name} is down", body, **about, state="down", version=last)
         elif service.state in ("degraded", "starting") and service.held:
             waited = _duration(cfg.degraded_for)
-            what = "is degraded" if service.state == "degraded" else "is still starting"
-            body = f"{service.detail}; it has not answered ok for {waited}." + (f" Version {last}." if last else "")
-            add("health", service.key, sev.degraded, f"{name} {what}", body, **about, state=service.state)
+            # One summary for the whole condition: a service moving between starting and degraded is the same news,
+            # so the event keeps its fingerprint (and its ack). Which of the two it is now goes in the body.
+            what = "degraded" if service.state == "degraded" else "still starting"
+            body = f"It is {what}: {service.detail}; it has not answered ok for {waited}." + (
+                f" Version {last}." if last else ""
+            )
+            add("health", service.key, sev.degraded, f"{name} is not healthy", body, **about, state=service.state)
         if service.versions and service.previous:
             old, new = ", ".join(service.previous), service.version
             add(

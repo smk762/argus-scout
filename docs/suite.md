@@ -132,7 +132,7 @@ Each reading is twelve instant queries against Prometheus, run together. `argus-
 | Condition | Raised when | Summary | Default severity |
 |---|---|---|---|
 | down | nothing answered for `down_for`, and Prometheus has watched it that long: no `/health` answer and no `/metrics` scrape, or the service is no longer a target | `lens on alpha is down` | `warning` |
-| degraded | `/health` has answered, but never `ok`, for `degraded_for` | `lens on alpha is degraded`, or `is still starting` | `warning` |
+| degraded | `/health` has answered, but never `ok`, for `degraded_for` | `lens on alpha is not healthy` (the body says degraded or still starting) | `warning` |
 | version change | the service reports a version it did not report earlier within `deploy_window` | `lens on alpha changed version from 0.14.2 to 0.15.0` | `info` |
 | version skew | two hosts report different versions of the same peer | `lens runs different versions: 0.14.2 on beta, 0.15.0 on alpha` | `notice` |
 
@@ -151,7 +151,8 @@ Things worth knowing:
   `forget_after` and no longer does as down ("no longer a scrape target"). After `forget_after` it is forgotten:
   scout takes it as removed on purpose. Acknowledge the event to quiet it sooner.
 - **Starting is not degraded, until it lasts.** A service restarting through `starting` raises nothing. One that
-  has not answered `ok` for `degraded_for` raises the degraded event, worded "is still starting".
+  has not answered `ok` for `degraded_for` raises the degraded event, whose body says "still starting". The summary is
+  "is not healthy" either way, so a service moving between starting and degraded stays one event and keeps its ack.
 - **A new service gets its full window.** A service probed for the first time is not "degraded for ten minutes":
   the degraded event waits until it has been probed for `degraded_for`.
 - **A version change is an event for `deploy_window`,** then it resolves. A second deploy in that time is a new
