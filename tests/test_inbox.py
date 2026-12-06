@@ -170,7 +170,7 @@ def test_parse_envelope_coerces():
 
 
 def test_speech_is_cleaned_capped_and_kept_apart_from_speakable(inbox):
-    event = parse_envelope(env(speech="The disk\x1b[31m is\x00 nearly‮\n full.  "))
+    event = parse_envelope(env(speech="The disk\x1b[31m is\x00 nearly\u202e\n full.  "))
     assert event.speech == "The disk [31m is nearly full."  # control and format characters gone, one line
     assert event.speakable is True and event.spoken == "The disk [31m is nearly full."
     long = parse_envelope(env(speech="word " * 400)).speech

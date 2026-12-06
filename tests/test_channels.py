@@ -350,12 +350,12 @@ def text_cfg(tmp_path, **kw) -> TextChannelConfig:
 async def test_text_channel_appends(tmp_path):
     cfg = text_cfg(tmp_path, file="{kind}/{date}.log")
     channel = TextChannel(cfg)
-    result = await channel.deliver(Delivery.from_report(report(text="Line one\x1b[31m red‮")))
+    result = await channel.deliver(Delivery.from_report(report(text="Line one\x1b[31m red\u202e")))
     assert result.ok
     path = tmp_path / "out" / "morning" / "2026-11-21.log"
     body = path.read_text()
     assert "report:1" in body and "Line one" in body
-    assert "\x1b" not in body and "‮" not in body
+    assert "\x1b" not in body and "\u202e" not in body
     await channel.deliver(Delivery.from_report(report(2, text="Second")))
     assert path.read_text().count("===") == 4
 

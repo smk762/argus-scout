@@ -580,7 +580,7 @@ async def test_an_accepted_answer_has_no_rejection_meta(store):
 def test_clean_rejected_strips_control_and_format_characters():
     from argus_scout.narrative import clean_rejected
 
-    assert clean_rejected("a\r\nb\x00c‮d\te\x07") == "a\nbcd\te"
+    assert clean_rejected("a\r\nb\x00c\u202ed\te\x07") == "a\nbcd\te"
     assert clean_rejected("x" * 50, limit=10) == "x" * 9 + "…"
 
 
