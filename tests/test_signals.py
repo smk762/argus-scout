@@ -198,11 +198,27 @@ def test_bad_rules_are_skipped_and_reported_the_rest_load():
         assert text in joined
 
 
-@pytest.mark.parametrize(("text", "match"), [("rules: 3", "must be a list"), ("- a\n- b", "mapping"), ("rules: [", "")])
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [
+        ("rules: 3", "must be a list"),
+        ("rules: {}", "must be a list"),  # falsy, but not a list: an error, never an empty rule set
+        ("rules: 0", "must be a list"),
+        ("rules: false", "must be a list"),
+        ("- a\n- b", "mapping"),
+        ("rules: [", ""),
+    ],
+)
 def test_unusable_files_degrade_to_no_rules(write_file, text, match):
     ruleset = load_signal_rules(write_file("s.yaml", text))
     assert ruleset.rules == []
     assert ruleset.file_error and match in ruleset.file_error
+
+
+@pytest.mark.parametrize("text", ["rules:\n", "rules: []\n", "{}\n"])
+def test_a_file_with_no_rules_is_empty_without_an_error(write_file, text):
+    ruleset = load_signal_rules(write_file("s.yaml", text))
+    assert ruleset.rules == [] and ruleset.file_error is None
 
 
 def test_rules_file_reloads_on_change_and_survives_a_bad_edit(write_file):
