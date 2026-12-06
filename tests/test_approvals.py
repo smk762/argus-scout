@@ -204,6 +204,7 @@ DEPLOYED_ROUTE = "server/routes/recommendations.py"
 
 
 MOVERS = {"mark_deployed", "transition"}
+STATUS_NAMES = {"deployed", "carried_out"}
 
 
 def _ref_name(node: ast.AST) -> str | None:
@@ -226,7 +227,14 @@ def _deployed_offenders(rel: str, source: str) -> list[str]:
         where = f"{rel}:{getattr(node, 'lineno', 0)}"
         if isinstance(node, ast.Attribute) and node.attr == "DEPLOYED":
             out.append(where)
-        if isinstance(node, ast.Constant) and node.value == "deployed":
+        # A string naming the status (in any case) or a mover: ``Status["DEPLOYED"]``, ``getattr(Status, "DEPLOYED")``
+        # and ``getattr(rec, "mark_deployed")()`` reach them without an attribute to catch. Method names are
+        # case-sensitive, so a mover's must match exactly (the store's ``Transition`` class is another name).
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and (node.value.lower() in STATUS_NAMES or node.value in MOVERS)
+        ):
             out.append(where)
         # Calling ``mark_deployed`` / ``transition`` bare, or taking either without calling it (``t = rec.transition``,
         # ``from x import mark_deployed``), would hide the call from the checks below: refuse the reference itself.
@@ -301,6 +309,12 @@ def test_no_code_path_sets_deployed():
         "store.save_recommendation(rec, expected_status=models.CARRIED_OUT)",
         "from argus_scout.recommendations import CARRIED_OUT as C\nrec.status = C",
         "import argus_scout.recommendations.CARRIED_OUT as C",
+        'rec.status = Status["DEPLOYED"]',
+        'rec.status = getattr(Status, "DEPLOYED")',
+        'getattr(rec, "mark_deployed")()',
+        'getattr(rec, "transition")(Status.APPROVED)',
+        'setattr(rec, "status", getattr(recommendations, "CARRIED_OUT"))',
+        "rec.status = Status('Deployed')",
     ],
 )
 def test_the_deployed_walker_bites(source):
