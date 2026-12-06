@@ -236,7 +236,10 @@ Each analysis cycle hands the rules' hits to the recommendation engine. For each
 A standing approval (`files.approvals`; see [`examples/approvals.yaml`](../examples/approvals.yaml)) moves a
 matching proposal to `approved` and records the rule's id. It matches on `analyzer` (the signal rule's `name`, or
 `*`), optional `title_pattern` and `action_pattern` regexes, `max_impact` (`low` default, or `medium`) and
-`min_confidence` (`medium` default). `scope: until` with `expires_at` makes a rule temporary.
+`min_confidence` (`medium` default). `scope: until` with `expires_at` makes a rule temporary. A rule must name an
+analyzer (`*` included) or a pattern: a rule with neither, such as one whose keys are misspelt, is refused rather
+than read as "approve every low-impact proposal". A pattern that repeats a repeat (`(a+)+`, `(\w+\s?)*`) is
+refused too: it runs on every proposal, and can backtrack for exponential time.
 
 Two guardrails no rule can override, both enforced by tests:
 

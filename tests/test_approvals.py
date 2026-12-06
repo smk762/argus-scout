@@ -111,6 +111,41 @@ def test_bad_rules_skipped_others_kept(standing):
     assert [r.rule_id for r in approvals.rules()] == ["ok"]
 
 
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "  - id: bare\n",
+        "  - id: misspelt\n    analyser: power\n",  # unknown keys are ignored, so this named nothing
+        "  - id: wide-open\n    max_impact: medium\n    min_confidence: low\n",
+    ],
+)
+def test_a_rule_that_names_no_selector_is_refused_not_a_blanket_approval(standing, rule):
+    approvals = standing("rules:\n" + rule + "  - id: ok\n    analyzer: power\n")
+    assert [r.rule_id for r in approvals.rules()] == ["ok"]
+    assert approvals.apply(rec(analyzer="disk-filling")) is None
+    # Every analyzer, said on purpose, still loads (the guardrails still bound it).
+    assert [r.rule_id for r in standing(PERMISSIVE).rules()] == ["anything"]
+
+
+@pytest.mark.parametrize("pattern", ["(a+)+$", "(\\w+\\s?)*x", "(.*,)*end", "(?:x|(y+))*"])
+def test_a_pattern_that_repeats_a_repeat_is_refused(standing, pattern):
+    from argus_scout.approvals import check_pattern
+
+    with pytest.raises(ValueError, match="repeats a repeat"):
+        check_pattern(pattern)
+    approvals = standing(f"rules:\n  - id: slow\n    analyzer: power\n    title_pattern: '{pattern}'\n")
+    assert approvals.rules() == []
+    with pytest.raises(ValueError, match="repeats a repeat"):
+        StandingApprovals().add_from(rec(), "analyzer", title_pattern=pattern)
+
+
+@pytest.mark.parametrize("pattern", ["(defer|shift).*off-?peak", "fan curve", "(\\d+\\.){3}\\d+", "(a++)+", "(?>a+)+"])
+def test_ordinary_and_possessive_patterns_are_allowed(pattern):
+    from argus_scout.approvals import check_pattern
+
+    assert check_pattern(pattern) == pattern
+
+
 def test_file_rule_title_exact_narrows_the_rule(standing):
     approvals = standing(
         "rules:\n  - id: one-title\n    analyzer: power\n    title_exact: Defer NAS scrub to off-peak\n"
