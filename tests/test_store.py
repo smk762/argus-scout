@@ -498,3 +498,16 @@ def test_a_rollback_sqlite_already_did_never_replaces_the_original_error(store):
         store._conn.execute("ROLLBACK")  # as SQLite does by itself on SQLITE_FULL or SQLITE_IOERR
         raise ValueError("the real error")
     assert store.consume_usage("2026-06-01", "llm", 10) == (True, 1)
+
+
+def test_a_failed_call_inside_a_transaction_leaves_nothing_even_if_the_caller_goes_on(store):
+    """Each store call inside transaction() is a savepoint: one that raises after writing undoes its own writes,
+    so a caller that catches the error and carries on commits only what succeeded."""
+    with store.transaction():
+        assert store.consume_usage("2026-06-01", "llm", 10) == (True, 1)
+        with pytest.raises(ValueError, match="half done"), store._tx():  # a store call that fails after a write
+            store.consume_usage("2026-06-01", "llm", 10)
+            raise ValueError("half done")
+        assert store.consume_usage("2026-06-01", "voice", 10) == (True, 1)
+    assert store.consume_usage("2026-06-01", "llm", 10) == (True, 2)  # the failed call's charge never landed
+    assert store.consume_usage("2026-06-01", "voice", 10) == (True, 2)

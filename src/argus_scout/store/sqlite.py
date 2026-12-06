@@ -303,10 +303,25 @@ class SqliteStore:
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
-            if self._tx_depth:  # inside transaction(): join it, and let the outermost commit or roll back
+            if self._tx_depth:
+                # Inside transaction(): join it as a savepoint, and let the outermost commit or roll back. A call
+                # that fails undoes its own writes, so a caller that catches the error and goes on commits none of
+                # them (and the error still reaches the outermost block if nobody catches it).
+                savepoint = f"scout_tx_{self._tx_depth}"
+                self._conn.execute(f"SAVEPOINT {savepoint}")  # the name is ours, never input
                 self._tx_depth += 1
                 try:
                     yield self._conn
+                except BaseException:
+                    if self._conn.in_transaction:  # SQLite may have rolled the whole transaction back already
+                        try:
+                            self._conn.execute(f"ROLLBACK TO {savepoint}")
+                            self._conn.execute(f"RELEASE {savepoint}")
+                        except sqlite3.Error as exc:
+                            log.warning("store.rollback_failed", error=str(exc))
+                    raise
+                else:
+                    self._conn.execute(f"RELEASE {savepoint}")
                 finally:
                     self._tx_depth -= 1
                 return
@@ -330,7 +345,8 @@ class SqliteStore:
     @contextmanager
     def transaction(self) -> Iterator[None]:
         """One ``BEGIN IMMEDIATE`` transaction around every store call made inside it on this thread: all of them
-        commit together, or (on any exception) none do. Other threads wait for it."""
+        commit together, or (on any exception) none do. Other threads wait for it. Each store call inside is a
+        savepoint: one that raises leaves nothing behind, even if the caller catches the error and carries on."""
         with self._tx():
             yield
 
