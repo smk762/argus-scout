@@ -122,10 +122,15 @@ def shell_function(path: Path, name: str) -> str:
 def test_shell_function_reads_past_a_parameter_expansion(tmp_path):
     script = tmp_path / "s.sh"
     script.write_text('f() {\n  echo "${HOME:-x}"\n  echo KEY >>"${ENV_FILE}"\n}\n\ng() {\n  :\n}\n')
-    assert "KEY" in shell_function(script, "f") and ":" not in shell_function(script, "f").split("KEY")[1]
+    # The whole body of f, up to its own closing brace: not cut at "${ENV_FILE}", and nothing of g.
+    assert shell_function(script, "f") == '  echo "${HOME:-x}"\n  echo KEY >>"${ENV_FILE}"\n'
+    assert shell_function(script, "g") == "  :\n"
 
 
-def test_demo_config_is_loopback_writes_behind_a_token():
+def test_demo_is_published_on_loopback_only_and_writes_need_a_token():
+    """Inside its container scout must listen on all interfaces (``server.host: 0.0.0.0``) for the published port
+    to reach it, so what keeps it to this machine is compose publishing that port on 127.0.0.1. Writes are on, so
+    they need the token (the guards that enforce it are tested in tests/test_api_guards.py)."""
     config = load_config(CONFIG / "scout.yaml", load_env=False)
     assert config.server.token_env == "SCOUT_API_TOKEN" and not config.server.read_only
     compose = yaml.safe_load((QUICKSTART / "compose.yaml").read_text())
