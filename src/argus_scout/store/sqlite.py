@@ -635,15 +635,27 @@ class SqliteStore:
         return self._rec_from_row(rows[0]) if rows else None
 
     def list_recommendations(
-        self, status: Status | Iterable[Status] | None = None, *, limit: int | None = None
+        self,
+        status: Status | Iterable[Status] | None = None,
+        *,
+        limit: int | None = None,
+        unverified: bool = False,
     ) -> list[Recommendation]:
-        """Recommendations, oldest first, optionally filtered to one or more statuses."""
+        """Recommendations, oldest first, optionally filtered to one or more statuses. ``unverified`` leaves out
+        those whose watch after deploy has a verdict, so a ``limit`` never fills up with finished watches."""
         sql = _REC_SELECT
         params: list[Any] = []
+        where: list[str] = []
         if status is not None:
             statuses = [status] if isinstance(status, str) else list(status)
-            sql += f" WHERE r.status IN ({', '.join('?' * len(statuses))})"
+            where.append(f"r.status IN ({', '.join('?' * len(statuses))})")
             params.extend(Status(s).value for s in statuses)
+        if unverified:
+            where.append(
+                "NOT EXISTS (SELECT 1 FROM recommendation_verifications w WHERE w.rec_id = r.id AND w.verdict IS NOT NULL)"
+            )
+        if where:
+            sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY r.created_at, r.id"
         if limit is not None:
             sql += " LIMIT ?"

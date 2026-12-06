@@ -230,8 +230,14 @@ class Store(Protocol):
     def get_recommendation(self, rec_id: str) -> Recommendation | None: ...
 
     def list_recommendations(
-        self, status: Status | Iterable[Status] | None = None, *, limit: int | None = None
-    ) -> list[Recommendation]: ...
+        self,
+        status: Status | Iterable[Status] | None = None,
+        *,
+        limit: int | None = None,
+        unverified: bool = False,
+    ) -> list[Recommendation]:
+        """Oldest first; ``unverified``: only those whose watch after deploy has no verdict yet."""
+        ...
 
     def recommendations_by_key(self, key: str, status: Status | Iterable[Status] | None = None) -> list[Recommendation]:
         """Recommendations with this dedup key, most recently updated first."""

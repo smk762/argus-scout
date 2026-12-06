@@ -168,6 +168,21 @@ def test_a_rule_missing_for_one_reload_does_not_end_the_watch(store, clock):
     assert (v.rec_id, v.verdict) == (rec.id, VERIFIED)
 
 
+def test_decided_watches_never_crowd_newer_deploys_out_of_the_limit(store, clock, monkeypatch):
+    """Decided recommendations stay deployed until a person retires them; with more of them than WATCH_LIMIT a
+    newer deploy must still be watched."""
+    import argus_scout.verify as verify_module
+
+    monkeypatch.setattr(verify_module, "WATCH_LIMIT", 2)
+    verifier = Verifier(store, clock=clock)
+    old = [deployed(store, clock), deployed(store, clock)]
+    clock.advance(minutes=15)
+    assert {v.rec_id for v in verifier.run(answered(hit()), RULES)} == {r.id for r in old}  # both not fixed
+    newer = deployed(store, clock)
+    decided = watch(verifier, clock, lambda i: answered(), until=clock() + timedelta(hours=2))
+    assert [(v.rec_id, v.verdict) for v in decided] == [(newer.id, VERIFIED)]
+
+
 def test_a_verdict_survives_a_restart_and_is_computed_once(tmp_path, clock):
     path = tmp_path / "scout.db"
     with SqliteStore(path) as store:
