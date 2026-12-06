@@ -247,6 +247,14 @@ class Escalation(_Strict):
     threshold: float
     severity: Severity
 
+    @field_validator("threshold")
+    @classmethod
+    def _finite(cls, value: float) -> float:
+        # ``inf`` passes the ordering check after a finite threshold, but can never fire and would be quoted.
+        if not math.isfinite(value):
+            raise ValueError("must be a finite number")
+        return value
+
 
 class RuleBase(_Strict):
     """What every rule kind shares: a name, a PromQL query, a severity and a recommendation to render.
