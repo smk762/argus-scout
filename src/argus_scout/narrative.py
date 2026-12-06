@@ -684,7 +684,7 @@ SMALL_COUNT = 12
 """Whole numbers up to this pass the number check unsupported: counts and ordinals ("two items", "first")."""
 NUMBER_TOLERANCE = 0.05
 """How far a number may sit from a fact's and still match it: rounding ("1.8 kW" for 1813 W, "about 1.3 USD")."""
-_NUMBER = re.compile(r"(?<![\w.])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\d,])|(?<![\w.])\d+(?:\.\d+)?")
+_NUMBER = re.compile(r"(?<![\w.])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?!\d|,\d)|(?<![\w.])\d+(?:\.\d+)?")
 _CRITICAL = re.compile(r"\bcritical(?:ly)?\b", re.IGNORECASE)
 _NEGATION = re.compile(r"\b(?:no|not|nothing|none|without|never|neither|nor|isn't|aren't|wasn't|weren't)\b")
 

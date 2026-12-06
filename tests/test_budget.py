@@ -91,3 +91,16 @@ async def test_middleware_marks_requests_manual():
     await ManualOriginMiddleware(app)({"type": "lifespan"}, None, None)
     assert seen == [True, False]
     assert not is_manual()
+
+
+def test_a_refund_after_midnight_never_comes_off_the_new_day():
+    day = [date(2026, 11, 20)]
+    budget = DailyBudget({"speak": 2}, today=lambda: day[0])
+    reserved = budget.reserve("speak")
+    assert reserved == "2026-11-20"
+    day[0] = date(2026, 11, 21)
+    budget.consume("speak")  # today's one unit
+    budget.refund("speak", reserved)  # yesterday's reservation: today's count is untouched
+    assert budget.used("speak") == 1
+    budget.refund("speak", budget.reserve("speak"))
+    assert budget.used("speak") == 1

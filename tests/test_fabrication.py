@@ -108,6 +108,8 @@ def test_critical_is_refused_unless_negated_or_true(text, refused):
         ("two items, one hundred and five checks", [2.0, 105.0]),
         ("1,234 W at 10:35", [1234.0, 10.0, 35.0]),
         ("about 3.75 kWh, item #4, host-a2", [3.75, 4.0]),
+        ("draw rose to 1,813, which is high", [1813.0]),  # a trailing comma is punctuation
+        ("1,234,567 rows, then 1,8345", [1234567.0, 1.0, 8345.0]),  # a malformed group still splits
     ],
 )
 def test_numbers_in(text, numbers):

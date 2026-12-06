@@ -213,9 +213,12 @@ class Scheduler:
         return True
 
     async def drain(self) -> None:
-        """Wait for every running job to finish."""
+        """Wait for every running job to finish.
+
+        ``asyncio.wait``, not ``gather``: a cancelled caller (``tick(wait=True)`` under a dropped request) stops
+        waiting and the jobs run on, as with ``run_now``. Only ``stop`` cancels them."""
         while self._tasks:
-            await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)
+            await asyncio.wait(list(self._tasks.values()))
             # Awaiting already-finished tasks doesn't yield, so the done callbacks may not have run yet.
             self._forget_done()
 
