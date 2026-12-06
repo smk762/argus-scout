@@ -43,3 +43,14 @@ def test_an_optional_plugin_union_says_or_null():
     links = {KindA: ("KindA", "kind-a"), KindB: ("KindB", "kind-b")}
     assert type_name(KindA | KindB, links) == "[KindA](#kind-a) or [KindB](#kind-b)"
     assert type_name(Annotated[KindA, "x"] | KindB | None, links) == "[KindA](#kind-a) or [KindB](#kind-b) or null"
+
+
+def test_bare_typing_containers_are_named_not_indexed():
+    import typing
+
+    from argus_scout.configdoc import type_name
+
+    assert type_name(typing.List, {}) == "list"  # noqa: UP006 — the bare form is the point
+    assert type_name(typing.Dict, {}) == "map"  # noqa: UP006
+    assert type_name(list[int], {}) == "list of integer"
+    assert type_name(dict[str, int], {}) == "map of text to integer"

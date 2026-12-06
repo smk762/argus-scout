@@ -126,10 +126,10 @@ def type_name(tp: Any, links: dict[type, tuple[str, str]], metadata: list[Any] |
         return f"{text} or null" if type(None) in args else text
     if origin is Literal:
         return " \\| ".join(f"`{a}`" for a in args)
-    if origin is list:
-        return f"list of {type_name(args[0], links)}"
+    if origin is list:  # a bare ``typing.List`` has no args
+        return f"list of {type_name(args[0], links)}" if args else "list"
     if origin is dict:
-        return f"map of {type_name(args[0], links)} to {type_name(args[1], links)}"
+        return f"map of {type_name(args[0], links)} to {type_name(args[1], links)}" if len(args) == 2 else "map"
     if tp in links:
         return f"[{links[tp][0]}](#{links[tp][1]})"
     if isinstance(tp, type) and issubclass(tp, Enum):
