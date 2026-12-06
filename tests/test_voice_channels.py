@@ -876,3 +876,37 @@ def test_wav_helper_round_trip_through_stdlib_wave():
     data = to_wav(sine(rate=16000, channels=2))
     with wave.open(io.BytesIO(data)) as w:
         assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (16000, 2, 2)
+
+
+async def test_a_cancelled_play_waits_out_the_buffer_before_restoring(tmp_path, monkeypatch):
+    """Snapcast keeps playing what it buffered after the writer stops: a cancelled play restores the volume only
+    after ``restore_delay``, as a finished one does, so the tail isn't heard at the restored volume."""
+    import threading
+
+    rpc, entered, restored_at = StatefulRpc(), threading.Event(), []
+    real_call = rpc.call
+
+    async def call(method, params=None):
+        if method == "Client.SetVolume" and params["volume"]["percent"] == 30:
+            restored_at.append(time.monotonic())
+        return await real_call(method, params)
+
+    rpc.call = call
+
+    def fake_play(cfg, data, duration, stop=None):
+        entered.set()
+        while not stop.is_set():
+            time.sleep(0.01)
+        return time.monotonic()
+
+    monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
+    channel = SnapcastChannel(snap_cfg(tmp_path / "x.fifo", control="tcp://snap:1705", volume=70, restore_delay=0.3))
+    channel.rpc = rpc
+    play = asyncio.create_task(channel.play(speech(), message()))
+    assert await asyncio.to_thread(entered.wait, 2)
+    cancelled_at = time.monotonic()
+    play.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await play
+    assert rpc.percent == 30  # restored all the same
+    assert restored_at and restored_at[0] - cancelled_at >= 0.25

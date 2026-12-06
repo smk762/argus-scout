@@ -382,6 +382,11 @@ class SnapcastChannel:
                         await asyncio.wait({writer})
                 if not writer.cancelled():
                     writer.exception()  # retrieved: a cancelled play has no result to report
+                if undo:
+                    # Snapcast still plays what it buffered before the writer stopped: wait that out, as a finished
+                    # play does, so it isn't heard at the restored volume. A second cancel cuts the wait short.
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await asyncio.sleep(cfg.restore_delay)
                 raise
             if undo:  # let the speakers play out what is still buffered before putting things back
                 await asyncio.sleep(max(0.0, started + duration + cfg.restore_delay - time.monotonic()))
