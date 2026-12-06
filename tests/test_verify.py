@@ -344,6 +344,16 @@ async def test_a_verdict_decided_while_a_briefing_is_composed_is_in_the_next_one
     assert second.meta["facts"]["checked"] == [f"check:{rec.id}"]
 
 
+async def test_a_verdict_decided_after_the_facts_were_gathered_is_in_one_briefing_only(store, clock):
+    rec = checked(store, clock, verdict_hit=True)
+    decided = store.get_verification(rec.id).decided_at
+    gathered = decided - timedelta(seconds=1)  # the facts' instant: the verdict landed just after it
+    assert narrator(store, clock=clock).checked_since("morning", gathered) == []
+    clock.advance(hours=1)
+    report = await narrator(store, clock=clock).report("morning", use_llm=False)
+    assert report.meta["facts"]["checked"] == [f"check:{rec.id}"]
+
+
 SIGNALS = """
 rules:
   - name: disk-filling
