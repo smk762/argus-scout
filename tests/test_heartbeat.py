@@ -6,7 +6,15 @@ from pathlib import Path
 import pytest
 
 from argus_scout.events import StatusEvent, group_duplicates
-from argus_scout.heartbeat import HeartbeatPolicy, PolicyFile, Window, apply_overrides, explain, reannounce_due
+from argus_scout.heartbeat import (
+    HeartbeatPolicy,
+    PolicyFile,
+    SourceRule,
+    Window,
+    apply_overrides,
+    explain,
+    reannounce_due,
+)
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "heartbeat.yaml"
 NOW = datetime(2026, 11, 21, 12, 0, tzinfo=UTC)
@@ -212,3 +220,22 @@ def test_a_bad_source_min_severity_keeps_the_threshold_that_applied_without_it(t
     assert not decision.report and decision.rule == "sources.ci.min_severity=warning"
     # Absent or null still means "use report.min_severity".
     assert apply_overrides(base, {"sources": {"ci": {"min_severity": None}}}).sources["ci"].min_severity is None
+
+
+def test_a_partial_source_entry_changes_only_the_keys_it_gives():
+    base = apply_overrides(HeartbeatPolicy(), {"sources": {"nas": {"channel": "text", "min_severity": "warning"}}})
+    tightened = apply_overrides(base, {"sources": {"nas": {"min_severity": "critical"}}})
+    assert tightened.sources["nas"] == SourceRule(channel="text", min_severity="critical")  # still never spoken
+    rerouted = apply_overrides(base, {"sources": {"nas": {"channel": "briefing"}}})
+    assert rerouted.sources["nas"] == SourceRule(channel="briefing", min_severity="warning")
+    # A new source inherits the file's wildcard, and a bad channel keeps the one it had.
+    wild = apply_overrides(HeartbeatPolicy(), {"sources": {"ci": {"min_severity": "notice"}, "*": {"channel": "text"}}})
+    assert wild.sources["ci"] == SourceRule(channel="text", min_severity="notice")
+    assert apply_overrides(base, {"sources": {"nas": {"channel": "pigeon"}}}).sources["nas"].channel == "text"
+
+
+@pytest.mark.parametrize("entry", [True, "mask", 3, None, ["voice"]])
+def test_a_source_entry_that_is_not_a_mapping_is_skipped(entry):
+    base = apply_overrides(HeartbeatPolicy(), {"sources": {"nas": {"channel": "text", "min_severity": "warning"}}})
+    policy = apply_overrides(base, {"sources": {"nas": entry, "new": entry}})
+    assert policy.sources["nas"] == base.sources["nas"] and "new" not in policy.sources
