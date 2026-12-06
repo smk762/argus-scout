@@ -958,6 +958,33 @@ async def test_a_reserved_speak_unit_is_given_back_when_nothing_is_spoken(failur
     assert budget.used("speak") == 0 and budget.used("tts") == 1  # the synthesis attempt is still charged
 
 
+async def test_a_speak_unit_reserved_before_midnight_is_never_refunded_from_the_new_day(tmp_path):
+    """Synthesis fails after midnight: the unit comes off the day it was taken on, not today's count."""
+    from datetime import date
+
+    from argus_scout.budget import DailyBudget
+    from argus_scout.store import SqliteStore
+
+    day = [date(2026, 11, 20)]
+    store = SqliteStore(tmp_path / "scout.db")
+    budget = DailyBudget({"speak": 5, "tts": 5}, counter=store, today=lambda: day[0])
+
+    class MidnightSynth(FakeSynth):
+        async def synthesise(self, text, message):
+            day[0] = date(2026, 11, 21)
+            budget.consume("speak")  # something else speaks on the new day
+            raise RuntimeError("xtts went away")
+
+    dispatcher = Dispatcher(
+        [bound(Speaker(), "kitchen")], synthesiser=MidnightSynth(), gates=OpenGates(), budget=budget
+    )
+    result = await dispatcher.deliver(Delivery.from_report(report()))
+    assert result.get("kitchen").status == "failed"
+    assert budget.used("speak") == 1  # today's own unit stays charged
+    assert store.usage_counts("2026-11-20").get("speak") == 0  # the reservation came off its own day
+    store.close()
+
+
 def test_store_refund_never_goes_below_zero(tmp_path):
     from argus_scout.store import SqliteStore
 

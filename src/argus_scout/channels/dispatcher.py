@@ -280,11 +280,11 @@ class Dispatcher:
             return held("no speech synthesiser")
         # The speak unit is reserved here, before any await, so concurrent deliveries can't all pass a check on
         # the last one; it is given back below if nothing ends up spoken. The tts unit is spent on any attempt.
-        reserved = False
+        reserved: str | None = None  # the day the speak unit was charged to
         if self.budget is not None:
             try:
-                reserved = self.budget.try_consume("speak")
-                within = reserved and self.budget.try_consume("tts")
+                reserved = self.budget.reserve("speak")
+                within = reserved is not None and self.budget.try_consume("tts")
             except Exception:  # noqa: BLE001 — a budget that can't answer holds voice back, never text
                 log.exception("dispatch.budget_failed", key=message.key)
                 self._refund_speak(reserved, message)
@@ -324,12 +324,12 @@ class Dispatcher:
             self._refund_speak(reserved, message)
         return results
 
-    def _refund_speak(self, reserved: bool, message: Delivery) -> None:
-        """Give back the speak unit :meth:`_speak` reserved, when nothing was spoken."""
-        if not reserved or self.budget is None:
+    def _refund_speak(self, reserved: str | None, message: Delivery) -> None:
+        """Give back the speak unit :meth:`_speak` reserved (on day ``reserved``), when nothing was spoken."""
+        if reserved is None or self.budget is None:
             return
         try:
-            self.budget.refund("speak")
+            self.budget.refund("speak", reserved)
         except Exception:  # noqa: BLE001 — a refund that fails overcounts; it never stops delivery
             log.exception("dispatch.budget_failed", key=message.key)
 

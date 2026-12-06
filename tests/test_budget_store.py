@@ -176,3 +176,15 @@ def test_caps_follow_the_schedule_timezone_on_the_wall_clock(tmp_path, monkeypat
         budget = budget_from_config(config, counter=store)
         budget.consume("tts")
         assert store.usage_counts("2026-06-02") == {"tts": 1}
+
+
+def test_store_refund_after_midnight_comes_off_the_day_it_was_taken(tmp_path):
+    day = [date(2026, 11, 20)]
+    store, budget = store_budget(tmp_path / "scout.db", {"speak": 2}, today=lambda: day[0])
+    reserved = budget.reserve("speak")
+    day[0] = date(2026, 11, 21)
+    budget.consume("speak")
+    budget.refund("speak", reserved)
+    assert budget.used("speak") == 1
+    assert store.usage_counts("2026-11-20") == {"speak": 0}
+    store.close()

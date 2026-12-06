@@ -183,6 +183,11 @@ class DailyBudget:
 
         With a counter, the limit check and the increment are one transaction in the store, so concurrent
         processes can't both take the last unit."""
+        return self.reserve(kind) is not None
+
+    def reserve(self, kind: str) -> str | None:
+        """Like :meth:`try_consume`, but returns the day (ISO date) the unit was charged to, or None when refused.
+        Pass that day to :meth:`refund`, so a unit given back after midnight comes off the day it was taken on."""
         manual = is_manual()
         allow_over = manual and not self.block_manual
         limit = self.limit_for(kind)
@@ -199,20 +204,27 @@ class DailyBudget:
                     self._counts[kind] = used
             if not ok:
                 log.warning("budget.exhausted", kind=kind, used=used, limit=limit, manual=manual)
-                return False
+                return None
             if 0 < limit < used:
                 log.warning("budget.manual_over_limit", kind=kind, used=used, limit=limit)
             self._save()
             self._publish()
-            return True
+            return day
 
-    def refund(self, kind: str) -> None:
-        """Give back one unit of ``kind`` taken by :meth:`try_consume` for work that then didn't happen (a unit
-        reserved before an ``await`` so concurrent callers can't all take the last one). Never below zero."""
+    def refund(self, kind: str, day: str | None = None) -> None:
+        """Give back one unit of ``kind`` taken by :meth:`reserve` for work that then didn't happen (a unit
+        reserved before an ``await`` so concurrent callers can't all take the last one). Never below zero.
+
+        ``day`` is the one :meth:`reserve` returned (default today). A unit taken before midnight comes off that
+        day, never today's count: in the store that day's row; without one, the day is gone and nothing changes."""
         with self._lock:
-            day = self._roll()
+            today = self._roll()
+            if day is not None and day != today:
+                if self.counter is not None:
+                    self.counter.refund_usage(day, kind)
+                return
             if self.counter is not None:
-                self._counts[kind] = self.counter.refund_usage(day, kind)
+                self._counts[kind] = self.counter.refund_usage(today, kind)
             else:
                 self._counts[kind] = max(0, self._counts.get(kind, 0) - 1)
             self._save()
