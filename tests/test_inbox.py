@@ -243,3 +243,19 @@ def test_parse_dt_refuses_an_unusable_timestamp_with_value_error(value):
     with pytest.raises(ValueError, match="not a usable Unix timestamp"):
         parse_dt(value)
     assert parse_dt(0) == datetime(1970, 1, 1, tzinfo=UTC) and parse_dt(None) is None
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_parse_dt_refuses_a_bool(value):
+    """bool is an int to Python: True must not read as one second past the epoch."""
+    with pytest.raises(ValueError, match="not a date"):
+        parse_dt(value)
+
+
+def test_speech_keeps_joiners_and_drops_other_format_characters_without_a_space():
+    from argus_scout.events import clean_speech
+
+    family, persian = "\U0001f468\u200d\U0001f469", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"
+    assert clean_speech(f"{family} and {persian}") == f"{family} and {persian}"  # ZWJ and ZWNJ kept
+    assert clean_speech("co\u00adoperate x\u200by \u202eabc\u202c") == "cooperate xy abc"  # no word split
+    assert clean_speech("a\tb\x00c\r\nd") == "a b c d"  # controls are still a space
