@@ -7,7 +7,7 @@ from pathlib import Path
 from argus_scout import config as cfg
 from argus_scout.channels.mask import MaskConfig
 from argus_scout.channels.snapcast import SnapcastConfig
-from argus_scout.configdoc import SECTIONS, render
+from argus_scout.configdoc import SECTIONS, _links, render, table
 
 DOC = Path(__file__).resolve().parent.parent / "docs" / "config.md"
 
@@ -24,9 +24,19 @@ def test_every_section_and_key_is_documented():
     nested = {cfg.LLMConfig, cfg.LLMGpuConfig, cfg.EchoConfig, cfg.Briefing, cfg.WebhookSource, cfg.JsonPollSource}
     nested |= {cfg.TextChannel, cfg.WebhookChannel, SnapcastConfig, MaskConfig}
     assert nested <= documented
-    for model in documented:
-        for name, field in model.model_fields.items():
-            assert f"| `{field.alias or name}` |" in text, f"{model.__name__}.{name}"
+    # Each key in its own model's table, not just anywhere: ``name`` or ``enabled`` in another section's table must
+    # not stand in for one missing here. A key shared by every source or channel is in the common section's table.
+    links = _links()
+    tables = {s.model: table(s.model, links, common=s.common) for s in SECTIONS}
+    for section in SECTIONS:
+        own = tables[section.model]
+        assert own in text, section.heading
+        for name, field in section.model.model_fields.items():
+            row = f"| `{field.alias or name}` |"
+            if section.common is not None and name in section.common.model_fields and row not in own:
+                assert row in tables[section.common], f"{section.common.__name__}.{name}"
+            else:
+                assert row in own, f"{section.model.__name__}.{name} is not in the {section.heading} table"
 
 
 def test_an_optional_plugin_union_says_or_null():
