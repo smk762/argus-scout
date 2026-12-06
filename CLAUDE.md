@@ -16,7 +16,8 @@ Keep it that way in anything new, not only where INVARIANTS.md has a row.
 
 Shared code (the target taxonomy, wire-schema versioning, the local/remote model contract, HTTP, auth, GPU leases)
 lives in **argus-cortex**: import it rather than re-implementing. Every module takes its config explicitly; no
-globals.
+globals. `.importlinter` (`no-sibling-argus-packages`) checks that boundary: scout imports argus-cortex and
+no other Argus package.
 
 ## Argus suite
 <!-- argus-suite: keep this block; argus-ci checks for it -->
@@ -72,4 +73,6 @@ Run one test: `uv run --no-sync pytest tests/test_x.py::test_name -q`.
 
 CI runs through the shared [`argus-ci`](https://github.com/smk762/argus-ci) reusable workflows; run `copier update`
 to pull template (CI/release/tooling) changes. `.github/workflows/quickstart.yml` is this repo's own, not
-copier-managed. Release publishes to PyPI (OIDC trusted publishing) and GHCR on `v*` tags.
+copier-managed. `.github/workflows/import-contracts.yml` calls argus-ci's import-contracts workflow
+(`.importlinter`: the CLI and server are the entry points, source plugins stay layered, and the sibling-import
+rule above is checked). Release publishes to PyPI (OIDC trusted publishing) and GHCR on `v*` tags.

@@ -7,6 +7,9 @@ every new check; a rule no check covers yet goes in CLAUDE.md's "Must never happ
 | Never | Enforced by |
 |---|---|
 | A new suite-rule violation (argus-ci's lint catalogue) | CI `suite-rules` job; `.suite-rules-baseline.json` may only shrink |
+| A module other than the CLI, the server or `__main__` importing those entry points | `.importlinter` contract `entrypoints-on-top` (exhaustive; a new top-level module has to be placed, `_version` ignored); CI `import-contracts` |
+| An import of an Argus package other than argus-cortex (shared code is imported from cortex; siblings are reached over HTTP) | `.importlinter` contract `no-sibling-argus-packages`; CI `import-contracts` |
+| A status-source module outside the registry / independent plugins / plugin-interface layering | `.importlinter` contract `sources-layers` (exhaustive); CI `import-contracts` |
 | A workflow testing a Python the package doesn't support | `tests/test_workflows.py` (every `python-version` in `.github/workflows/*.yml` satisfies `requires-python`) |
 | A CLAUDE.md without the argus-suite block | CI `suite` job (argus-ci suite-check) |
 | A state-changing route without the bearer token (failing closed), the read-only guard and the origin guard | `tests/test_api_guards.py`: `test_every_write_route_is_guarded` walks every route (through included routers) with `server.guards.unguarded_routes`, and `test_walker_flags_an_unguarded_route` proves it bites; the same walk drives real requests (`test_no_token_configured_refuses_every_write`, `test_missing_or_wrong_token_is_401`, `test_read_only_refuses_every_write_even_with_the_token`, `test_untrusted_origin_is_refused`, `test_oversized_bodies_are_413`) |

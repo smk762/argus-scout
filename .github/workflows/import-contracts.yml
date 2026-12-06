@@ -1,0 +1,19 @@
+name: Import contracts
+
+# .importlinter: the CLI and server are the entry points, source plugins stay layered,
+# and scout imports argus-cortex rather than another sibling package.
+# The reusable workflow is not on argus-ci's v1 tag yet (parallel PR). This caller
+# matches the other argus-ci callers; the job runs once that workflow is published.
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+jobs:
+  import-contracts:
+    uses: smk762/argus-ci/.github/workflows/import-contracts.yml@v1
