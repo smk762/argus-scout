@@ -275,8 +275,8 @@ class Scheduler:
         return max(0.0, min([self.max_sleep, *waits]))
 
     async def run_forever(self) -> None:
-        """Tick, sleep until the next job is due, repeat, until :meth:`stop`."""
-        self._stopping = False
+        """Tick, sleep until the next job is due, repeat, until :meth:`stop`. The stop flag is reset by :meth:`start`,
+        not here, so a :meth:`request_stop` made between ``start()`` and the loop's first step still counts."""
         while not self._stopping:
             try:
                 await self.tick()
@@ -290,6 +290,7 @@ class Scheduler:
     def start(self) -> asyncio.Task[None]:
         """Start the loop as a background task on the running event loop."""
         if self._loop_task is None or self._loop_task.done():
+            self._stopping = False  # a fresh start; a stop requested after this line is honoured
             self._loop_task = asyncio.get_running_loop().create_task(self.run_forever(), name="scout-scheduler")
             log.info("scheduler.started", jobs=sorted(self.jobs))
         return self._loop_task
