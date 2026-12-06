@@ -111,7 +111,11 @@ class ScoutCollector(Collector):
         yield limit
 
     def _tariff(self) -> Iterator[Metric]:
-        tariff = self.tariff.get() if self.tariff is not None else None
+        try:
+            tariff = self.tariff.get() if self.tariff is not None else None
+        except Exception:  # noqa: BLE001 — TariffFile.get reports its own errors; any other source fails to 0, not absent
+            log.exception("metrics.tariff_failed")
+            tariff = None
         yield GaugeMetricFamily(
             f"{PREFIX}_tariff_loaded", "1 if a tariff is configured and loads, else 0.", value=int(tariff is not None)
         )
@@ -128,13 +132,17 @@ class ScoutCollector(Collector):
         )
         if tariff is not None:
             # Tariff periods are local wall-clock times: evaluate them in the schedule's zone, kept aware so the
-            # countdown is elapsed time across a DST change.
-            local = self.clock().astimezone(self.tz)
-            active = current_period(tariff, local)
-            following, seconds = next_period_change(tariff, local)
-            period.add_metric([tariff.plan.name, active.name], 1)
-            rate.add_metric([tariff.plan.name, active.name, tariff.currency, tariff.unit], active.rate)
-            change.add_metric([following], seconds)
+            # countdown is elapsed time across a DST change. A failure here leaves the families empty, not absent.
+            try:
+                local = self.clock().astimezone(self.tz)
+                active = current_period(tariff, local)
+                following, seconds = next_period_change(tariff, local)
+            except Exception:  # noqa: BLE001
+                log.exception("metrics.tariff_period_failed")
+            else:
+                period.add_metric([tariff.plan.name, active.name], 1)
+                rate.add_metric([tariff.plan.name, active.name, tariff.currency, tariff.unit], active.rate)
+                change.add_metric([following], seconds)
         yield period
         yield rate
         yield change
