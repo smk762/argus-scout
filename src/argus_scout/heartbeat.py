@@ -44,7 +44,9 @@ def _sev(value: Any, default: str) -> str:
 
 @dataclass(frozen=True)
 class Window:
-    """Local wall-clock window; may cross midnight. An empty start or end disables it."""
+    """Local wall-clock window, ``start`` inclusive and ``end`` exclusive; may cross midnight. An empty start or end
+    disables it. Equal bounds are refused: they could mean all day or never, so the file must say which (an empty
+    bound for never, ``00:00`` to ``23:59`` for nearly all day)."""
 
     start: str = ""
     end: str = ""
@@ -53,6 +55,11 @@ class Window:
         for value in (self.start, self.end):
             if value and time.fromisoformat(value).tzinfo is not None:  # fail at load, not at the first tick
                 raise ValueError(f"{value!r} has a UTC offset: a window is local wall-clock time")
+        if self.start and self.end and time.fromisoformat(self.start) == time.fromisoformat(self.end):
+            raise ValueError(
+                f"start and end are both {self.start!r}: a window can't tell all day from never; "
+                "leave a bound empty to disable it"
+            )
 
     @property
     def enabled(self) -> bool:
