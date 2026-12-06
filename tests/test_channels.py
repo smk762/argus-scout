@@ -958,6 +958,29 @@ async def test_a_reserved_speak_unit_is_given_back_when_nothing_is_spoken(failur
     assert budget.used("speak") == 0 and budget.used("tts") == 1  # the synthesis attempt is still charged
 
 
+async def test_a_speak_unit_is_given_back_when_synthesis_is_cancelled():
+    """Shutdown, or a caller's timeout, cancels the delivery mid-synthesis: nothing was spoken, so the reserved
+    speak unit comes back (CancelledError is a BaseException, which the synthesis-failure handler misses)."""
+    from argus_scout.budget import DailyBudget
+
+    started = asyncio.Event()
+
+    class HangingSynth(FakeSynth):
+        async def synthesise(self, text, message):
+            started.set()
+            await asyncio.Event().wait()  # never finishes on its own
+
+    budget = DailyBudget({"speak": 1, "tts": 5})
+    dispatcher = Dispatcher([bound(Speaker(), "kitchen")], synthesiser=HangingSynth(), gates=OpenGates(), budget=budget)
+    task = asyncio.create_task(dispatcher.deliver(Delivery.from_report(report())))
+    await started.wait()
+    assert budget.used("speak") == 1  # reserved while synthesising
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert budget.used("speak") == 0 and budget.used("tts") == 1
+
+
 async def test_a_speak_unit_reserved_before_midnight_is_never_refunded_from_the_new_day(tmp_path):
     """Synthesis fails after midnight: the unit comes off the day it was taken on, not today's count."""
     from datetime import date

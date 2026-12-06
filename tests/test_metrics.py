@@ -287,3 +287,21 @@ async def test_the_app_exports_the_analysis_cycles_evaluation(store, tmp_path):
         text = client.get("/metrics").text
     assert 'scout_signal_rule_up{rule="high-load"} 0.0' in text
     assert 'scout_signal_rule_hits{rule="high-load"}' not in text
+
+
+def test_a_tariff_that_fails_reports_zero_not_an_absent_series():
+    """``scout_tariff_loaded == 0`` must fire on a broken tariff: a source that raises reports 0, and a period
+    that can't be worked out leaves its families empty rather than dropping the loaded flag."""
+    from types import SimpleNamespace
+
+    from argus_scout.server.metrics import ScoutCollector
+
+    class Broken:
+        def get(self):
+            raise RuntimeError("tariff source broke")
+
+    m = samples(ScoutCollector(tariff=Broken()))
+    assert m["scout_tariff_loaded"] == {(): 0}
+    odd = SimpleNamespace(get=lambda: SimpleNamespace(plan=None))  # loads, but current_period can't use it
+    m = samples(ScoutCollector(tariff=odd))
+    assert m["scout_tariff_loaded"] == {(): 1} and "scout_tariff_period" not in m

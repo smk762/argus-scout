@@ -211,6 +211,16 @@ async def test_llm_error_falls_back_to_template(store):
     assert store.latest_report("morning").id == report.id
 
 
+@pytest.mark.parametrize("error", [TimeoutError("read timed out"), ValueError("bad JSON from the model")])
+async def test_a_generator_error_it_did_not_wrap_still_falls_back_to_template(store, error):
+    """compose() never raises for a model problem, even from a generator that doesn't raise LLMUnavailable."""
+    seed(store)
+    report = await narrator(store, FakeGenerator(error=error)).report("morning")
+    assert report.meta["path"] == "template" and report.meta["fallback_reason"] == "error"
+    assert str(error) in report.meta["error"] and "UPS on battery" in report.text
+    assert store.latest_report("morning").id == report.id
+
+
 async def test_no_model_and_no_llm_use_the_template(store):
     assert (await narrator(store).report("evening")).meta["fallback_reason"] == "no_llm"
     gen = FakeGenerator()

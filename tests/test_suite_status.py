@@ -195,9 +195,17 @@ def network_imports(source: str) -> set[str]:
     }
 
 
+def suite_modules() -> list[str]:
+    """Every module of the suite-status code: any file under src/ whose name says ``suite``, so one added or
+    renamed later is checked without editing this list."""
+    return sorted(p.relative_to(SRC).as_posix() for p in SRC.rglob("*suite*.py"))
+
+
 def test_the_suite_modules_have_no_network_client_of_their_own():
     """Scout never probes a service: the suite code may reach the network only through PrometheusClient."""
-    for rel in ("suite.py", "sources/suite_status.py"):
+    modules = suite_modules()
+    assert {"suite.py", "sources/suite_status.py"} <= set(modules)  # found, so the check can't pass empty
+    for rel in modules:
         assert network_imports((SRC / rel).read_text()) == set(), rel
 
 

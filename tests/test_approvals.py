@@ -364,8 +364,15 @@ def test_the_deployed_walker_bites(source):
         "store.list_recommendations(recommendations.CARRIED_OUT, limit=5)",
         "if rec.status in recommendations.CARRIED_OUT: pass",
         "from argus_scout.recommendations import CARRIED_OUT",
-        "rec.transition(Status.PROPOSED)",
     ],
 )
 def test_the_deployed_walker_allows_reads(source):
     assert _deployed_offenders("verify.py", source) == []
+
+
+@pytest.mark.parametrize("status", ["PROPOSED", "APPROVED", "REJECTED", "RETIRED"])
+def test_the_deployed_walker_allows_a_literal_move_short_of_deployed(status):
+    """A write, not a read: the engine and the standing approvals move recommendations through the lifecycle with a
+    literal ``Status.X``, which the walker allows for every status but ``DEPLOYED`` (refused in the bite cases)."""
+    assert _deployed_offenders("engine.py", f"rec.transition(Status.{status})") == []
+    assert _deployed_offenders("engine.py", "rec.transition(Status.DEPLOYED)")

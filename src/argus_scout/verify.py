@@ -84,7 +84,9 @@ class Verifier:
         hits = _worst(evaluation)
         answered = set(evaluation.evaluated) - set(evaluation.unknown)
         decided: list[Verification] = []
-        for rec in self.store.list_recommendations(CARRIED_OUT, limit=WATCH_LIMIT):
+        # Only open watches: decided ones stay deployed until a person retires them, and would otherwise fill the
+        # limit and starve newer deploys of a watch.
+        for rec in self.store.list_recommendations(CARRIED_OUT, limit=WATCH_LIMIT, unverified=True):
             watch = self.store.get_verification(rec.id)
             if watch is not None and watch.verdict is not None:
                 continue

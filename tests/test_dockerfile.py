@@ -6,6 +6,8 @@ import importlib
 import inspect
 import json
 import re
+import shlex
+import sys
 import tomllib
 from pathlib import Path
 
@@ -49,10 +51,25 @@ def _resolve(target: str):
     return obj
 
 
+def _env_settings(lines: list[str]) -> dict[str, str]:
+    """Settings from ``ENV`` instruction bodies: ``A=1 B="two words"`` (any number, quoted or not) or the legacy
+    ``NAME value`` (the rest of the line is the value). Continuations are already joined by :func:`_instructions`."""
+    env: dict[str, str] = {}
+    for rest in lines:
+        words = shlex.split(rest)
+        if words and "=" not in words[0]:  # ENV NAME value with spaces
+            env[words[0]] = rest.split(None, 1)[1].strip() if len(words) > 1 else ""
+            continue
+        for word in words:
+            name, sep, value = word.partition("=")
+            assert sep and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name), f"unreadable ENV setting {word!r}"
+            env[name] = value
+    return env
+
+
 def _image_env() -> dict[str, str]:
-    """The ``ENV NAME=value`` settings in the Dockerfile (what the container's command runs with)."""
-    text = (ROOT / "Dockerfile").read_text()
-    return dict(re.findall(r"^ENV\s+([A-Za-z_][A-Za-z0-9_]*)=(\S+)", text, re.M))
+    """The ``ENV`` settings in the Dockerfile (what the container's command runs with), in every form Docker reads."""
+    return _env_settings(_instructions()["ENV"])
 
 
 def _parse_cli(command: list[str]):
@@ -150,3 +167,24 @@ def test_image_command_parse_is_strict(args):
     # Typer 0.2x vendors Click (``typer._click``): its UsageError is a TyperException, not click's own.
     with pytest.raises((click.UsageError, TyperException)):
         _parse_cli(["argus-scout", "serve", *args])
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (["SCOUT_CONFIG=/config/scout.yaml"], {"SCOUT_CONFIG": "/config/scout.yaml"}),
+        (["A=1 B=2"], {"A": "1", "B": "2"}),  # several settings on one line
+        (['X="a b" Y=c'], {"X": "a b", "Y": "c"}),  # a quoted value keeps its space
+        (["NAME some value"], {"NAME": "some value"}),  # the legacy space-separated form
+        (["A=1   B=2"], {"A": "1", "B": "2"}),  # a joined continuation leaves extra spaces
+    ],
+)
+def test_the_env_reader_reads_every_form(lines, expected):
+    assert _env_settings(lines) == expected
+
+
+def test_indented_and_continued_env_lines_are_read(tmp_path, monkeypatch):
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text('FROM x\n  ENV A=1 \\\n      B="two words"\nCMD ["a"]\n')
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+    assert _image_env() == {"A": "1", "B": "two words"}

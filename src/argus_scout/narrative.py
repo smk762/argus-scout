@@ -1037,6 +1037,9 @@ class Narrator:
                 completion = await self.generator.generate(prompt, max_tokens=max_tokens, kind=self.budget_kind)
             except LLMUnavailable as exc:
                 reason, error = exc.reason, str(exc)
+            except Exception as exc:  # noqa: BLE001 — a generator that doesn't wrap its errors still falls back
+                log.warning("narrative.generator_failed", kind=kind, error=repr(exc))
+                reason, error = LLMUnavailable.reason, repr(exc)
             else:
                 meta |= {
                     "backend": completion.backend,

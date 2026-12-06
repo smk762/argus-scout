@@ -416,11 +416,12 @@ async def test_concurrent_snapcast_plays_queue_and_leave_the_settings_as_they_we
 async def test_a_cancelled_play_holds_the_lock_until_its_writer_thread_stops(tmp_path, monkeypatch):
     import threading
 
-    state = {"writers": 0, "overlapped": False, "entries": 0}
+    state = {"writers": 0, "overlapped": False, "entries": 0, "exited": []}
     entered = threading.Event()
 
     def fake_play(cfg, data, duration, stop=None):
         state["entries"] += 1
+        entry = state["entries"]
         state["writers"] += 1
         state["overlapped"] |= state["writers"] > 1
         entered.set()
@@ -428,6 +429,7 @@ async def test_a_cancelled_play_holds_the_lock_until_its_writer_thread_stops(tmp
             time.sleep(0.01)
         time.sleep(0.1)  # the next poll notices the stop and closes the FIFO
         state["writers"] -= 1
+        state["exited"].append(entry)
         return time.monotonic() - duration
 
     monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
@@ -440,7 +442,9 @@ async def test_a_cancelled_play_holds_the_lock_until_its_writer_thread_stops(tmp
     first.cancel()
     with pytest.raises(asyncio.CancelledError):
         await first
-    assert state["writers"] == 0  # the cancelled play's writer finished before the play returned
+    # The cancelled play's own writer finished before the play returned. (Not ``writers == 0``: the second play
+    # may already have taken the lock and started its writer by the time this line runs.)
+    assert state["exited"][:1] == [1]
     # The cancelled play released the lock: the second reaches its writer (a leaked lock would time out here).
     assert await asyncio.to_thread(entered.wait, 2), "the second play never reached its writer"
     assert state["entries"] == 2
@@ -876,3 +880,37 @@ def test_wav_helper_round_trip_through_stdlib_wave():
     data = to_wav(sine(rate=16000, channels=2))
     with wave.open(io.BytesIO(data)) as w:
         assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (16000, 2, 2)
+
+
+async def test_a_cancelled_play_waits_out_the_buffer_before_restoring(tmp_path, monkeypatch):
+    """Snapcast keeps playing what it buffered after the writer stops: a cancelled play restores the volume only
+    after ``restore_delay``, as a finished one does, so the tail isn't heard at the restored volume."""
+    import threading
+
+    rpc, entered, restored_at = StatefulRpc(), threading.Event(), []
+    real_call = rpc.call
+
+    async def call(method, params=None):
+        if method == "Client.SetVolume" and params["volume"]["percent"] == 30:
+            restored_at.append(time.monotonic())
+        return await real_call(method, params)
+
+    rpc.call = call
+
+    def fake_play(cfg, data, duration, stop=None):
+        entered.set()
+        while not stop.is_set():
+            time.sleep(0.01)
+        return time.monotonic()
+
+    monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
+    channel = SnapcastChannel(snap_cfg(tmp_path / "x.fifo", control="tcp://snap:1705", volume=70, restore_delay=0.3))
+    channel.rpc = rpc
+    play = asyncio.create_task(channel.play(speech(), message()))
+    assert await asyncio.to_thread(entered.wait, 2)
+    cancelled_at = time.monotonic()
+    play.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await play
+    assert rpc.percent == 30  # restored all the same
+    assert restored_at and restored_at[0] - cancelled_at >= 0.25

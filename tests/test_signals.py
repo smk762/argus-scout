@@ -104,6 +104,15 @@ def test_escalate_severities_must_rise_step_by_step():
     assert rule(severity="notice", escalate=rising).severity_for(96) == Severity.CRITICAL
 
 
+@pytest.mark.parametrize(("op", "bad"), [(">", "inf"), (">=", "inf"), ("<", "-inf"), (">", "nan")])
+def test_an_escalate_threshold_must_be_finite(op, bad):
+    """``inf`` after a finite threshold passes the ordering check for ``>``, but can never fire."""
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="finite"):
+        rule(severity="notice", op=op, escalate=[{"threshold": float(bad), "severity": "critical"}])
+
+
 def test_format_duration():
     assert format_duration(timedelta(minutes=90)) == "1h30m"
     assert format_duration(timedelta(0)) == "0s"

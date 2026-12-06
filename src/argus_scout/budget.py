@@ -18,6 +18,7 @@ retry bug misbehaves.
 from __future__ import annotations
 
 import json
+import os
 import threading
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar, Token
@@ -134,10 +135,13 @@ class DailyBudget:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.state_path.with_suffix(self.state_path.suffix + ".tmp")
             payload = {"day": self._day.isoformat() if self._day else None, "counts": self._counts}
-            tmp.write_text(json.dumps(payload), encoding="utf-8")
+            with tmp.open("w", encoding="utf-8") as fh:
+                fh.write(json.dumps(payload))
+                fh.flush()
+                os.fsync(fh.fileno())  # on disk before the rename, so a crash never leaves an empty or stale file
             tmp.replace(self.state_path)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("budget.save_failed", error=str(exc), path=str(self.state_path))
+        except Exception as exc:  # noqa: BLE001 — counting goes on in memory; a restart would lose today's counts
+            log.error("budget.save_failed", error=str(exc), path=str(self.state_path), counts=self._counts)
 
     def _roll(self) -> str:
         """Start a new day at local midnight; returns today's ISO date. With a counter the day is part of each

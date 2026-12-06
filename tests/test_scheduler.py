@@ -610,12 +610,26 @@ async def test_a_cancelled_copy_never_clears_the_flag_of_a_newer_one():
 
     sched.add("j", job, Every(60))
     first = sched._spawn("j")
+    callbacks_done = asyncio.Event()
+    # Done callbacks run in the order they were added, so this one runs after the scheduler's own.
+    first.add_done_callback(lambda _: callbacks_done.set())
     first.cancel()
     second = sched._spawn("j")  # a newer copy started before the old one's done callback ran
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
+    assert sched.jobs["j"].running and not callbacks_done.is_set()
+    await asyncio.wait_for(callbacks_done.wait(), timeout=2)  # the stale callback has now run
     assert first.cancelled() and sched.jobs["j"].running
     gate.set()
     await second
     await sched.drain()
     assert not sched.jobs["j"].running
+
+
+async def test_a_stop_requested_before_the_loop_first_runs_is_honoured():
+    clock = FakeClock(T0)
+    sched = make_scheduler(clock)
+    task = sched.start()
+    sched.request_stop()  # the loop's coroutine hasn't taken a step yet
+    await asyncio.wait_for(task, timeout=2)  # returns at once instead of running on
+    assert task.done() and not task.cancelled()
+    assert sched.start() is not task  # and it can be started again
+    await sched.stop()
