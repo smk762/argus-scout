@@ -320,3 +320,13 @@ def test_the_simulator_answers_a_malformed_request_line(simulator):
         server.shutdown()
         server.server_close()
     assert b"400" in reply  # an error response (HTTP/0.9-style on some Pythons), not a dropped connection
+
+
+def test_the_simulator_listens_on_loopback_unless_compose_asks_and_publishes_on_loopback(simulator):
+    """POST /scenario/ has no auth, so the script defaults to loopback; compose opens it to the compose network
+    (Prometheus scrapes it there) and publishes it on the host's loopback only."""
+    assert simulator.parse_args([]).host == "127.0.0.1"
+    service = compose_file("compose.demo.yaml")["services"]["simulator"]
+    command = service["command"]
+    assert simulator.parse_args(command[2:]).host == "0.0.0.0"
+    assert all(str(port).startswith("${SIMULATOR_PUBLISH:-127.0.0.1:") for port in service["ports"])
