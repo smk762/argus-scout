@@ -100,6 +100,13 @@ _VALIDATED: dict[Any, str] = {
 _PLAIN = {str: "text", int: "integer", float: "number", bool: "boolean", Path: "path", Any: "any"}
 
 
+def _code(value: Any) -> str:
+    """``value`` as inline code fit for a table cell: ``|`` escaped (a table splits on it even inside code), and a
+    value with a backtick fenced with two and padded, as CommonMark reads it."""
+    text = str(value).replace("|", "\\|")
+    return f"`` {text} ``" if "`" in text else f"`{text}`"
+
+
 def _validated_name(metadata: list[Any]) -> str | None:
     for item in metadata:
         func = getattr(item, "func", None)
@@ -125,7 +132,7 @@ def type_name(tp: Any, links: dict[type, tuple[str, str]], metadata: list[Any] |
         text = " or ".join(type_name(a, links) for a in members)
         return f"{text} or null" if type(None) in args else text
     if origin is Literal:
-        return " \\| ".join(f"`{a}`" for a in args)
+        return " \\| ".join(_code(a) for a in args)
     if origin is list:  # a bare ``typing.List`` has no args
         return f"list of {type_name(args[0], links)}" if args else "list"
     if origin is dict:
@@ -133,7 +140,7 @@ def type_name(tp: Any, links: dict[type, tuple[str, str]], metadata: list[Any] |
     if tp in links:
         return f"[{links[tp][0]}](#{links[tp][1]})"
     if isinstance(tp, type) and issubclass(tp, Enum):
-        return " \\| ".join(f"`{member.value}`" for member in tp)
+        return " \\| ".join(_code(member.value) for member in tp)
     return _PLAIN.get(tp, getattr(tp, "__name__", str(tp)))
 
 

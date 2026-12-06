@@ -54,3 +54,17 @@ def test_bare_typing_containers_are_named_not_indexed():
     assert type_name(typing.Dict, {}) == "map"  # noqa: UP006
     assert type_name(list[int], {}) == "list of integer"
     assert type_name(dict[str, int], {}) == "map of text to integer"
+
+
+def test_literal_and_enum_values_are_escaped_for_a_table_cell():
+    from enum import Enum
+    from typing import Literal
+
+    from argus_scout.configdoc import type_name
+
+    class Odd(Enum):
+        PIPE = "a|b"
+        TICK = "x`y"
+
+    assert type_name(Literal["a|b", "plain"], {}) == "`a\\|b` \\| `plain`"
+    assert type_name(Odd, {}) == "`a\\|b` \\| `` x`y ``"
