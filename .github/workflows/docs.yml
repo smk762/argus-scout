@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   docs:
-    uses: smk762/argus-ci/.github/workflows/docs-check.yml@v1
+    uses: smk762/argus-ci/.github/workflows/docs-check.yml@9e68932e22d7dcaba7c0536e2385d20e6abcfdc0 # v1.0.0
     with:
       cli-module: argus_scout.cli
       cli-name: argus-scout
