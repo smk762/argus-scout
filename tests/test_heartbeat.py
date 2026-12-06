@@ -196,6 +196,9 @@ def test_a_fractional_or_boolean_number_keeps_the_base_value(value):
 def test_a_whole_float_is_a_whole_number():
     policy = apply_overrides(HeartbeatPolicy(), {"report": {"max_items": 6.0}, "reannounce": {"warning": 3600.0}})
     assert policy.report_max_items == 6 and policy.reannounce_after == {"warning": 3600}
+    # 6.0 == 6 in Python, so check the type too: a float left in would fail as a slice bound or in range().
+    assert type(policy.report_max_items) is int
+    assert all(type(v) is int for v in policy.reannounce_after.values())
 
 
 def test_reannounce_and_source_overrides_record_their_origin():
