@@ -329,8 +329,9 @@ async def test_events_for_down_degraded_version_change_and_skew():
         "down": ["forge on alpha is down"],
         "health": ["curator on alpha is not healthy", "mask on alpha is not healthy"],
         "version": ["lens on alpha changed version from 0.14.2 to 0.15.0"],
-        "skew": ["lens runs different versions: 0.14.2 on beta, 0.15.0 on alpha"],
+        "skew": ["lens runs different versions"],
     }
+    assert events["skew"][0].body_md.endswith(": 0.14.2 on beta, 0.15.0 on alpha.")
     assert {k: v[0].severity for k, v in events.items()} == {
         "down": Severity.WARNING,
         "health": Severity.WARNING,

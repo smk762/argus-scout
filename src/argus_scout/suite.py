@@ -406,8 +406,9 @@ def suite_events(status: SuiteStatus, cfg: SuiteStatusSource) -> list[StatusEven
             "skew",
             (skew.peer,),
             sev.version_skew,
-            f"{skew.peer} runs different versions: {skew.text}",
-            "Two hosts run different versions of the same service.",
+            # The versions can change while the skew lasts (a third appears, a host upgrades): body, not summary.
+            f"{skew.peer} runs different versions",
+            f"Two hosts run different versions of the same service: {skew.text}.",
             peer=skew.peer,
             versions={version: list(hosts) for version, hosts in skew.versions},
         )
