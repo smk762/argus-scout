@@ -236,6 +236,27 @@ def test_demo_approvals_meet_a_guardrail():
     assert "gpu-hot" in analyzers, "scenario 3 needs a standing rule for gpu-hot"
     assert any(step.severity.value == "critical" for step in rules["gpu-hot"].escalate)
 
+    # The guardrail itself, with the demo's own rules: warning is approved, critical goes back to a person.
+    from argus_scout.approvals import StandingApprovals
+    from argus_scout.recommendations import Recommendation, Status
+    from argus_scout.severity import Severity
+
+    standing = StandingApprovals(CONFIG / "approvals.yaml")
+
+    def gpu_hot(severity: Severity) -> Recommendation:
+        return Recommendation(
+            title="GPU 0 on morpheus is hot",
+            action="Check the fans.",
+            impact="low",
+            analyzer="gpu-hot",
+            severity=severity,
+            status=Status.PROPOSED,
+        )
+
+    warning, critical = gpu_hot(Severity.WARNING), gpu_hot(Severity.CRITICAL)
+    assert standing.apply(warning) is not None and warning.status is Status.APPROVED
+    assert standing.apply(critical) is None and critical.status is Status.PROPOSED
+
 
 def test_images_are_pinned():
     for name in ("compose.demo.yaml", "compose.voice.yaml"):
