@@ -294,6 +294,9 @@ class Dispatcher:
                 return held("budget: daily speech limit reached")
         try:
             audio = await self._synthesise(message)
+        except asyncio.CancelledError:  # a BaseException: nothing was spoken, so the speak unit goes back
+            self._refund_speak(reserved, message)
+            raise
         except Exception as exc:  # noqa: BLE001 — a synthesis failure fails voice, not text
             self._refund_speak(reserved, message)
             error = "speech synthesis timed out" if isinstance(exc, TimeoutError) else f"speech synthesis failed: {exc}"
