@@ -104,3 +104,32 @@ def test_a_refund_after_midnight_never_comes_off_the_new_day():
     assert budget.used("speak") == 1
     budget.refund("speak", budget.reserve("speak"))
     assert budget.used("speak") == 1
+
+
+def test_the_state_file_is_synced_before_it_replaces_the_old_one(tmp_path, monkeypatch):
+    """A crash between the write and the rename must never leave an empty or stale file: fsync first."""
+    import os
+    from pathlib import Path
+
+    import argus_scout.budget as budget_module
+
+    events = []
+    real_fsync, real_replace = os.fsync, Path.replace
+    monkeypatch.setattr(budget_module.os, "fsync", lambda fd: (events.append("fsync"), real_fsync(fd))[1])
+    monkeypatch.setattr(Path, "replace", lambda self, target: (events.append("replace"), real_replace(self, target))[1])
+    state = tmp_path / "usage.json"
+    assert DailyBudget({"llm": 3}, state_path=state).try_consume("llm")
+    assert events[-2:] == ["fsync", "replace"]
+    assert DailyBudget({"llm": 3}, state_path=state).used("llm") == 1
+
+
+def test_a_state_file_that_cannot_be_written_is_logged_as_an_error(tmp_path, monkeypatch):
+    import argus_scout.budget as budget_module
+
+    logged = []
+    monkeypatch.setattr(budget_module.log, "error", lambda event, **kw: logged.append((event, kw)))
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("")
+    budget = DailyBudget({"llm": 3}, state_path=blocker / "usage.json")  # its parent is a file
+    assert budget.try_consume("llm") and budget.used("llm") == 1  # counting goes on in memory
+    assert logged and logged[-1][0] == "budget.save_failed" and logged[-1][1]["counts"] == {"llm": 1}
