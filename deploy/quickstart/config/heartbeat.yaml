@@ -20,6 +20,7 @@ voice:
   # on_change_only: true          # speak only items that are news; repeats stay text-only
 
 # Overnight rest: no scheduled status updates at all. Empty disables it.
+# A window may cross midnight; equal start and end is refused (all day or never?).
 rest_hours:
   # start: "00:30"
   # end: "06:00"

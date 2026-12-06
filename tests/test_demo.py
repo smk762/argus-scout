@@ -3,9 +3,12 @@ and the dashboard query, a dashboard that asks only for metrics that exist, and 
 
 from __future__ import annotations
 
+import fnmatch
 import importlib.util
 import json
 import re
+import shutil
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -97,6 +100,48 @@ def test_voice_config_is_the_demo_config_plus_speech(monkeypatch):
     )
 
 
+def gitignore_matches(text: str, name: str) -> bool:
+    """Whether a .gitignore's ``text`` ignores ``name`` (a file beside it): its patterns line by line, comments and
+    blank lines skipped, a later ``!pattern`` re-including. Enough of gitignore for a file at its own level."""
+    ignored = False
+    for line in text.splitlines():
+        pattern = line.strip()
+        if not pattern or pattern.startswith("#"):
+            continue
+        negate = pattern.startswith("!")
+        pattern = pattern.removeprefix("!").removeprefix("/").removeprefix("**/")
+        if not pattern.endswith("/") and fnmatch.fnmatchcase(name, pattern):
+            ignored = not negate
+    return ignored
+
+
+def gitignored(directory: Path, name: str) -> bool:
+    """``name`` beside ``directory``'s .gitignore is ignored, by its patterns and, in a git checkout, by git."""
+    if not gitignore_matches((directory / ".gitignore").read_text(), name):
+        return False
+    if shutil.which("git") and (ROOT / ".git").exists():
+        check = subprocess.run(["git", "check-ignore", "-q", str(directory / name)], cwd=ROOT, check=False)
+        return check.returncode == 0
+    return True
+
+
+@pytest.mark.parametrize(
+    ("text", "ignored"),
+    [
+        (".env\n", True),
+        ("/.env\n", True),
+        ("*.env\n", True),
+        ("**/.env\n", True),
+        ("# .env is local only\nscout.db\n", False),  # a comment ignores nothing
+        ("scout.db .env\n", False),  # one pattern per line: this names a file called "scout.db .env"
+        (".env\n!.env\n", False),  # re-included
+        (".env/\n", False),  # a directory pattern, not the file
+    ],
+)
+def test_the_gitignore_check_reads_patterns_not_tokens(text, ignored):
+    assert gitignore_matches(text, ".env") is ignored
+
+
 def test_demo_runs_no_local_model_or_voice_and_never_shadows_the_key():
     """Claude over the API, echo and mask by URL: the overlays start no model or speech container. The API key lives
     in the gitignored .env beside the config; compose must not pass it through, because an unset shell variable
@@ -107,7 +152,7 @@ def test_demo_runs_no_local_model_or_voice_and_never_shadows_the_key():
     for name in ("scout", "first-brief"):
         assert "ANTHROPIC_API_KEY" not in str(demo[name].get("environment", {}))
         assert "ANTHROPIC_API_KEY" not in str(voice[name].get("environment", {}))
-    assert ".env" in (CONFIG / ".gitignore").read_text().split()
+    assert gitignored(CONFIG, ".env"), "the demo's .env (the API key, the token) must be gitignored"
     assert "ollama" not in demo["scout"]["depends_on"]
     assert "ANTHROPIC_API_KEY" not in shell_function(DEMO / "demo.sh", "ensure_env"), "demo.sh never writes the key"
 

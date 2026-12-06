@@ -167,6 +167,16 @@ def test_a_window_time_with_an_offset_is_refused_at_load(value, write_file):
     assert not policy.file_loaded and policy.file_error
 
 
+@pytest.mark.parametrize(("start", "end"), [("22:00", "22:00"), ("07:00", "07:00:00"), ("00:00", "00:00")])
+def test_a_window_with_equal_bounds_is_refused_at_load(start, end, write_file):
+    """Equal bounds were enabled but matched nothing: neither the all-day nor the off window the writer meant."""
+    with pytest.raises(ValueError, match="all day from never"):
+        Window(start, end)
+    policy = PolicyFile(write_file("hb.yaml", f"rest_hours:\n  start: '{start}'\n  end: '{end}'\n")).get()
+    assert not policy.file_loaded and "all day from never" in policy.file_error
+    assert Window("22:00", "22:01").contains(datetime(2026, 1, 1, 22, 0))  # one minute apart still works
+
+
 def test_a_partial_window_override_keeps_the_other_bound():
     base = HeartbeatPolicy(rest_hours=Window("01:00", "06:00"), quiet_hours=Window("22:00", "07:00"))
     policy = apply_overrides(base, {"rest_hours": {"start": "02:00"}, "quiet_hours": {"end": "08:00"}})
