@@ -504,7 +504,7 @@ def test_json_poll_maps_a_feeds_spoken_sentence_onto_speech():
     assert event.speech == "Said aloud"
 
 
-@pytest.mark.parametrize("interval", [float("inf"), float("nan"), 1e20, -5, 0, True, "soon"])
+@pytest.mark.parametrize("interval", [float("inf"), float("nan"), 1e20, 10**400, -(10**400), -5, 0, True, "soon"])
 def test_a_poller_interval_the_scheduler_cannot_use_fails_its_entry(plugin_module, interval):
     import importlib
     from types import SimpleNamespace
