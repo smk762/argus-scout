@@ -126,6 +126,18 @@ def test_metrics_families_from_a_seeded_store(store, tmp_path):
     assert m["scout_job_running"][job] == 0
 
 
+def test_one_failing_store_query_drops_only_its_own_family(store, tmp_path, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(store, "approval_counts", broken)
+    m = scrape(make_app(store, tmp_path))
+    assert "scout_approvals_total" not in m
+    assert m["scout_recommendations"][(("status", "approved"),)] == 2
+    assert m["scout_inbox_open_events"][(("severity", "critical"),)] == 1
+    assert (("verdict", "verified"),) in m["scout_verifications_total"]
+
+
 def test_tariff_absent_or_broken_reads_zero(store, tmp_path):
     assert scrape(make_app(store, tmp_path, tariff=None))["scout_tariff_loaded"] == {(): 0}
     broken = tmp_path / "tariff.yaml"

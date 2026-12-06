@@ -86,7 +86,10 @@ class ScoutCollector(Collector):
         for part in (
             self._usage,
             self._tariff,
-            self._store,
+            self._recommendations,
+            self._approvals,
+            self._inbox,
+            self._verifications,
             self._jobs,
             self._deliveries,
             self._reports,
@@ -136,14 +139,33 @@ class ScoutCollector(Collector):
         yield rate
         yield change
 
-    def _store(self) -> Iterator[Metric]:
+    # One part per family: a failing store query drops its own family, never the others beside it.
+    def _recommendations(self) -> Iterator[Metric]:
         recs = GaugeMetricFamily(f"{PREFIX}_recommendations", "Recommendations by status.", labels=["status"])
+        if self.store is not None:
+            for status, n in self.store.recommendation_counts().items():
+                recs.add_metric([status.value], n)
+        yield recs
+
+    def _approvals(self) -> Iterator[Metric]:
         approvals = CounterMetricFamily(
             f"{PREFIX}_approvals", "Approvals in the audit trail, by source.", labels=["source"]
         )
+        if self.store is not None:
+            for source, n in self.store.approval_counts().items():
+                approvals.add_metric([source], n)
+        yield approvals
+
+    def _inbox(self) -> Iterator[Metric]:
         inbox = GaugeMetricFamily(
             f"{PREFIX}_inbox_open_events", "Open (unacked, unexpired) status events.", labels=["severity"]
         )
+        if self.store is not None:
+            for severity, n in self.store.open_event_counts(now=self.clock()).items():
+                inbox.add_metric([severity], n)
+        yield inbox
+
+    def _verifications(self) -> Iterator[Metric]:
         verifications = CounterMetricFamily(
             f"{PREFIX}_verifications",
             "Deployed recommendations checked afterwards, by verdict (verified, not_fixed, inconclusive).",
@@ -153,15 +175,6 @@ class ScoutCollector(Collector):
             counts = self.store.verification_counts()
             for verdict in VERDICTS:
                 verifications.add_metric([verdict], counts.get(verdict, 0))
-            for status, n in self.store.recommendation_counts().items():
-                recs.add_metric([status.value], n)
-            for source, n in self.store.approval_counts().items():
-                approvals.add_metric([source], n)
-            for severity, n in self.store.open_event_counts(now=self.clock()).items():
-                inbox.add_metric([severity], n)
-        yield recs
-        yield approvals
-        yield inbox
         yield verifications
 
     def _deliveries(self) -> Iterator[Metric]:
