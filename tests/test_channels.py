@@ -981,6 +981,56 @@ async def test_a_speak_unit_is_given_back_when_synthesis_is_cancelled():
     assert budget.used("speak") == 0 and budget.used("tts") == 1
 
 
+async def test_a_speak_unit_is_kept_when_one_speaker_played_before_the_cancel():
+    """One speaker finished ("sent") while another still played when the delivery was cancelled: the message was
+    spoken, so the speak unit stays spent."""
+    from argus_scout.budget import DailyBudget
+
+    started = asyncio.Event()
+
+    class SlowSpeaker(Speaker):
+        async def play(self, audio, message):
+            started.set()
+            await asyncio.Event().wait()  # still playing when the cancel comes
+
+    budget = DailyBudget({"speak": 1, "tts": 5})
+    quick = Speaker()
+    dispatcher = Dispatcher(
+        [bound(quick, "kitchen"), bound(SlowSpeaker(), "office")],
+        synthesiser=FakeSynth(),
+        gates=OpenGates(),
+        budget=budget,
+    )
+    task = asyncio.create_task(dispatcher.deliver(Delivery.from_report(report())))
+    await started.wait()
+    await asyncio.sleep(0)  # the quick speaker's play finishes
+    assert quick.played
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert budget.used("speak") == 1
+
+
+async def test_a_speak_unit_is_given_back_when_every_play_is_cancelled():
+    from argus_scout.budget import DailyBudget
+
+    started = asyncio.Event()
+
+    class SlowSpeaker(Speaker):
+        async def play(self, audio, message):
+            started.set()
+            await asyncio.Event().wait()
+
+    budget = DailyBudget({"speak": 1, "tts": 5})
+    dispatcher = Dispatcher([bound(SlowSpeaker(), "office")], synthesiser=FakeSynth(), gates=OpenGates(), budget=budget)
+    task = asyncio.create_task(dispatcher.deliver(Delivery.from_report(report())))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert budget.used("speak") == 0
+
+
 async def test_a_speak_unit_reserved_before_midnight_is_never_refunded_from_the_new_day(tmp_path):
     """Synthesis fails after midnight: the unit comes off the day it was taken on, not today's count."""
     from datetime import date

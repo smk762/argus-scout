@@ -22,6 +22,7 @@ Guardrails, which no rule can override:
 
 from __future__ import annotations
 
+import math
 import re
 import re._constants as _sre  # re's own parser and opcodes, to vet a rule's regex (see check_pattern)
 import threading
@@ -69,23 +70,29 @@ def guardrail_block(rec: Recommendation) -> str | None:
     return None
 
 
-def _nested_repeat(items: Any, inside_unbounded: bool = False) -> bool:
-    """Whether a parsed pattern repeats, without bound, something that itself repeats a variable number of times."""
+# How many times enclosing repeats may run a variable repeat before a pattern counts as catastrophic: ``(\d+\.){3}``
+# splits its input O(n^2) ways, ``(a+){1,30}`` about as many ways as ``(a+)+``.
+_MAX_OUTER_REPEATS = 3
+
+
+def _nested_repeat(items: Any, outer: float = 1) -> bool:
+    """Whether a parsed pattern runs something that repeats a variable number of times more than
+    :data:`_MAX_OUTER_REPEATS` times over (``outer`` is the product of the enclosing repeats' upper bounds)."""
     for op, av in items:
         if op in (_sre.MAX_REPEAT, _sre.MIN_REPEAT):
             low, high, inner = av
-            if inside_unbounded and high != low:
+            if outer > _MAX_OUTER_REPEATS and high != low:
                 return True
-            if _nested_repeat(inner, inside_unbounded or high == _sre.MAXREPEAT):
+            if _nested_repeat(inner, outer * (math.inf if high == _sre.MAXREPEAT else high)):
                 return True
         elif op is _sre.SUBPATTERN:
-            if _nested_repeat(av[-1], inside_unbounded):
+            if _nested_repeat(av[-1], outer):
                 return True
         elif op is _sre.BRANCH:
-            if any(_nested_repeat(branch, inside_unbounded) for branch in av[1]):
+            if any(_nested_repeat(branch, outer) for branch in av[1]):
                 return True
         elif op in (_sre.ASSERT, _sre.ASSERT_NOT):
-            if _nested_repeat(av[1], inside_unbounded):
+            if _nested_repeat(av[1], outer):
                 return True
         # ATOMIC_GROUP and POSSESSIVE_REPEAT never backtrack into: what they hold is safe to repeat.
     return False
@@ -95,9 +102,10 @@ def check_pattern(pattern: str) -> str:
     """``pattern`` if it is a regex a rule may use, else :class:`ValueError`.
 
     A rule's pattern runs against every proposal, in the analysis cycle, and Python's ``re`` has no timeout, so one
-    that backtracks catastrophically would stall scout. A repeat inside an unbounded repeat (``(a+)+``,
-    ``(\\w+\\s?)*``, ``(.*,)*``) is the usual cause, and is refused. Overlapping alternatives (``(a|a)*``) are not
-    caught; patterns are capped in length where they come in over HTTP."""
+    that backtracks catastrophically would stall scout. A variable repeat inside an unbounded repeat, or inside
+    repeats bounded above :data:`_MAX_OUTER_REPEATS` (``(a+)+``, ``(\\w+\\s?)*``, ``(.*,)*``, ``(a+){1,30}``), is the
+    usual cause, and is refused. Overlapping alternatives (``(a|a)*``) are not caught; patterns are capped in length
+    where they come in over HTTP."""
     try:
         parsed = _sre_parse(pattern)
     except re.error as exc:
@@ -183,11 +191,23 @@ class StandingRule:
 
     @classmethod
     def from_record(cls, raw: dict[str, Any]) -> StandingRule:
-        """The inverse of :meth:`to_dict`, for rules read back from a store (any origin)."""
+        """The inverse of :meth:`to_dict`, for rules read back from a store (any origin).
+
+        Held to :meth:`from_dict`'s checks, since a stored row is no more trusted than the file: a pattern
+        :func:`check_pattern` refuses, or a rule with no selector (``to_dict`` always writes ``analyzer``, so a row
+        without one was not written by scout), raises :class:`ValueError` rather than matching everything."""
+        for key in ("title_pattern", "action_pattern"):
+            if raw.get(key):
+                check_pattern(str(raw[key]))
+        if not any(raw.get(key) for key in ("analyzer", "title_pattern", "title_exact", "action_pattern")):
+            raise ValueError("names no analyzer, title or action to match")
+        scope = raw.get("scope") or "analyzer"
+        if scope not in ("analyzer", "until"):
+            raise ValueError(f"scope must be analyzer or until, got {scope!r}")
         origin = raw.get("origin")
         return cls(
             rule_id=str(raw["rule_id"]),
-            scope=raw.get("scope") or "analyzer",
+            scope=scope,
             analyzer=str(raw.get("analyzer") or "*"),
             title_pattern=raw.get("title_pattern") or None,
             title_exact=raw.get("title_exact") or None,
@@ -368,9 +388,15 @@ class StandingApprovals:
     def apply(self, rec: Recommendation, now: datetime | None = None) -> StandingRule | None:
         """Approve ``rec`` if a standing rule covers it. Never deploys."""
         rule = self.find_match(rec, now)
-        if rule is None or not rec.approve(rule_id=rule.rule_id, now=now):
+        if rule is None:
             return None
-        self.match_counts[rule.rule_id] = self.match_counts.get(rule.rule_id, 0) + 1
+        # find_match released the lock: approve only if the rule is still there, and hold the lock while approving so
+        # a remove() either lands first (nothing is approved) or after (the approval preceded the revocation).
+        with self._lock:
+            current = self._api_rules.get(rule.rule_id) or self._file_rules.get(rule.rule_id)
+            if current is not rule or not rec.approve(rule_id=rule.rule_id, now=now):
+                return None
+            self.match_counts[rule.rule_id] = self.match_counts.get(rule.rule_id, 0) + 1
         return rule
 
 

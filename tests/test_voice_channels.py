@@ -15,6 +15,7 @@ import threading
 import time
 import wave
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -392,6 +393,34 @@ class StatefulRpc:
         if method == "Client.SetVolume":
             self.percent, self.muted = params["volume"]["percent"], params["volume"]["muted"]
         return {}
+
+
+async def test_a_restore_call_that_raises_anything_still_restores_the_rest(tmp_path, monkeypatch):
+    """A revert that raises something other than ChannelError is reported, and the other reverts are still sent."""
+    rpc, reverts = StatefulRpc(), []
+    set_up = asyncio.Event()
+
+    async def call(method, params=None):
+        if set_up.is_set():
+            reverts.append(method)
+            if len(reverts) == 1:
+                raise RuntimeError("transport fell over")
+        return await StatefulRpc.call(rpc, method, params)
+
+    def fake_play(cfg, data, duration, stop=None):
+        set_up.set()
+        return time.monotonic() - duration
+
+    monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
+    channel = SnapcastChannel(
+        snap_cfg(
+            tmp_path / "x.fifo", control="tcp://snap:1705", stream="scout", groups=["g1"], volume=70, restore_delay=0
+        )
+    )
+    channel.rpc = SimpleNamespace(call=call)
+    result = await channel.play(speech(), message())
+    assert result.ok and "restore failed: transport fell over" in result.detail
+    assert reverts == ["Client.SetVolume", "Group.SetStream"]  # the volume revert raised; the stream one still went
 
 
 async def test_concurrent_snapcast_plays_queue_and_leave_the_settings_as_they_were(tmp_path, monkeypatch):
