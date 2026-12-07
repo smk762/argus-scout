@@ -11,8 +11,10 @@ docker run -v ./config:/config -p 127.0.0.1:8400:8400 ghcr.io/smk762/argus-scout
 ```
 
 The image runs `argus-scout serve --host 0.0.0.0 --port 8400` with `SCOUT_CONFIG=/config/scout.yaml`: mount your
-config directory at `/config`, and the default store lands beside `scout.yaml`. Off loopback inside the container,
-so publish the port on loopback or set `server.read_auth: true` (see [api.md](api.md#auth-model)).
+config directory at `/config`, and the default store lands beside `scout.yaml`. The process is user `scout`
+(uid 1000), so that directory must be writable by uid 1000; `docker run --user $(id -u):$(id -g)` writes the
+store as you instead. Off loopback inside the container, so publish the port on loopback or set
+`server.read_auth: true` (see [api.md](api.md#auth-model)).
 
 Scout refuses to start on an invalid `scout.yaml`. The policy files it names are reloaded while it runs, and a bad
 edit to one falls back to defaults (or skips the bad rule) and is logged, so status updates never stop for a typo.
