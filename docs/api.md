@@ -250,20 +250,25 @@ one of these:
   it by IP, `localhost`, or a name listed in `server.trusted_hosts`, so a DNS-rebinding page can't read it. Writes
   stay behind the token whatever `read_auth` says. Remember this opens every read route (`/api/*` GETs too) to
   whoever can reach the port, so don't do it on a network you don't control.
-- **A reverse proxy that adds the header.** Keep `read_auth: true`, keep scout on loopback, and put a proxy in front
-  that authenticates the person or device its own way (its login, client certificates, an allowlist) and adds
-  `Authorization: Bearer <TOKEN>` to requests it forwards to `/wall`. List the name the proxy forwards in
-  `server.trusted_hosts` if it passes `Host` through. Forward only `GET /wall` (and whatever else the kiosk needs),
-  not the write routes, so the proxy's users can't approve or ack with the token it holds. For example, with
-  nginx:
+- **A reverse proxy that holds no token.** Keep scout on loopback with `read_auth: false`, so only processes on
+  its host can reach it (which is host access already), and put a proxy on that host in front that authenticates
+  the person or device its own way (its login, client certificates, an allowlist) and forwards only `GET /wall`.
+  The proxy needs no credential, so there's no token in its config to leak. List the name the proxy forwards in
+  `server.trusted_hosts` if it passes `Host` through. For example, with nginx:
 
   ```nginx
   location = /wall {
       limit_except GET { deny all; }
       proxy_pass http://127.0.0.1:8400;
-      proxy_set_header Authorization "Bearer <TOKEN>";
   }
   ```
+
+  If `read_auth` has to stay on (other users share scout's host), the proxy must add
+  `Authorization: Bearer <TOKEN>` itself, and that is the **server token, which also authorizes every write**
+  (approve, reject, ack, deployed, rule delete, report creation): scout has no read-only token. Only the exact
+  `location = /wall` with `limit_except GET` keeps the proxy's users from writing, so never widen that block, and
+  keep the token out of any file more people can read than could already reach scout: in nginx, an `include`d file
+  readable only by root, not the main config. Never put the token in a kiosk's own config.
 
 ## `/api/policy/explain`
 

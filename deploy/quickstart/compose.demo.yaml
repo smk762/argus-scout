@@ -10,7 +10,8 @@
 #   ./demo/demo.sh up --voice         # add compose.voice.yaml: your echo speaks, your argus-mask face moves
 #   open http://127.0.0.1:3000/d/scout-demo   (Grafana, anonymous viewer)
 #
-# By hand: docker compose -f compose.yaml -f compose.demo.yaml up -d --build
+# By hand: chmod 1777 demo/config/house (the simulator writes its tariff there as nobody), then
+#   docker compose -f compose.yaml -f compose.demo.yaml up -d --build
 # See demo/README.md. Ports are published on loopback only, as in the quickstart.
 
 services:
@@ -43,13 +44,15 @@ services:
     image: python:3.13.5-slim
     restart: unless-stopped
     # All interfaces inside the container, for Prometheus; published on loopback only (no auth on /scenario/).
-    command: ["python", "/app/simulator.py", "--host", "0.0.0.0", "--port", "9101", "--tariff", "/config/tariff.yaml"]
-    user: ${SCOUT_USER:-0:0}
+    command: ["python", "/app/simulator.py", "--host", "0.0.0.0", "--port", "9101", "--tariff", "/house/tariff.yaml"]
+    # Unprivileged, and it sees only demo/config/house (demo.sh makes it writable): never .env's key and token, nor
+    # the config scout reloads.
+    user: ${SIMULATOR_USER:-65534:65534}
     ports:
       - "${SIMULATOR_PUBLISH:-127.0.0.1:9101}:9101"   # demo.sh switches scenarios here
     volumes:
       - ./demo/simulator:/app:ro,z
-      - ./demo/config:/config:z                     # writes tariff.yaml, which scout reloads
+      - ./demo/config/house:/house:z                # writes tariff.yaml: scout's /config/house/tariff.yaml
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9101/', timeout=3)"]
       interval: 5s
@@ -62,7 +65,9 @@ services:
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
-      GF_AUTH_DISABLE_LOGIN_FORM: "false"
+      # Anonymous viewers only: no login form and no basic auth, so the default admin/admin opens nothing.
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/scout-demo.json
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"

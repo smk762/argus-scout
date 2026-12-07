@@ -3,7 +3,7 @@
 files:
   heartbeat: heartbeat.yaml
   approvals: approvals.yaml
-  tariff: tariff.yaml             # written by the simulator, with the peak period happening now
+  tariff: house/tariff.yaml       # written by the simulator, with the peak period happening now
   signals: signals.yaml
   persona: persona.yaml
 

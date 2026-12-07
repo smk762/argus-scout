@@ -1,0 +1,3 @@
+# The simulator's only writable mount: the tariff it writes, and its temp files.
+*
+!.gitignore

@@ -66,6 +66,9 @@ class Window:
         return bool(self.start and self.end)
 
     def contains(self, now: datetime | None = None) -> bool:
+        """Whether ``now``'s own wall clock is in the window: pass it in the zone the window means (scout passes
+        ``now.astimezone(schedule.tz)``). It is not converted, so the window follows the configured zone, not the
+        host's. Unset: the host's local time."""
         if not self.enabled:
             return False
         now = now or datetime.now().astimezone()

@@ -127,7 +127,9 @@ def test_a_rule_that_names_no_selector_is_refused_not_a_blanket_approval(standin
     assert [r.rule_id for r in standing(PERMISSIVE).rules()] == ["anything"]
 
 
-@pytest.mark.parametrize("pattern", ["(a+)+$", "(\\w+\\s?)*x", "(.*,)*end", "(?:x|(y+))*"])
+@pytest.mark.parametrize(
+    "pattern", ["(a+)+$", "(\\w+\\s?)*x", "(.*,)*end", "(?:x|(y+))*", "(a+){1,30}$", "(a+){4}$", "((a+){2}){2}$"]
+)
 def test_a_pattern_that_repeats_a_repeat_is_refused(standing, pattern):
     from argus_scout.approvals import check_pattern
 
@@ -139,11 +141,62 @@ def test_a_pattern_that_repeats_a_repeat_is_refused(standing, pattern):
         StandingApprovals().add_from(rec(), "analyzer", title_pattern=pattern)
 
 
-@pytest.mark.parametrize("pattern", ["(defer|shift).*off-?peak", "fan curve", "(\\d+\\.){3}\\d+", "(a++)+", "(?>a+)+"])
+@pytest.mark.parametrize(
+    "pattern",
+    ["(defer|shift).*off-?peak", "fan curve", "(\\d+\\.){3}\\d+", "(a+){2}", "(ab){1,30}", "(a++)+", "(?>a+)+"],
+)
 def test_ordinary_and_possessive_patterns_are_allowed(pattern):
     from argus_scout.approvals import check_pattern
 
     assert check_pattern(pattern) == pattern
+
+
+STORED = {"rule_id": "api-1", "scope": "analyzer", "analyzer": "power", "origin": "api"}
+
+
+@pytest.mark.parametrize(
+    "change, error",
+    [
+        ({"title_pattern": "(a+)+$"}, "repeats a repeat"),
+        ({"action_pattern": "(unclosed"}, "not a valid regular expression"),
+        ({"analyzer": None}, "names no analyzer"),
+        ({"analyzer": ""}, "names no analyzer"),
+        ({"scope": "once"}, "scope must be"),
+    ],
+)
+def test_a_stored_rule_is_held_to_the_file_rules_checks(change, error):
+    from argus_scout.approvals import StandingRule
+
+    with pytest.raises(ValueError, match=error):
+        StandingRule.from_record({**STORED, **change})
+
+
+def test_a_stored_rule_scout_wrote_reads_back():
+    from argus_scout.approvals import StandingRule
+
+    rule = StandingApprovals().add_from(rec(analyzer=""), "analyzer")  # no analyzer: "*", narrowed by title_exact
+    assert rule is not None and rule.analyzer == "*"
+    back = StandingRule.from_record(rule.to_dict())
+    assert (back.analyzer, back.title_exact) == ("*", rule.title_exact)
+    assert StandingRule.from_record({**STORED, "title_pattern": "fan curve"}).title_pattern == "fan curve"
+
+
+def test_a_rule_removed_after_matching_approves_nothing():
+    approvals = StandingApprovals()
+    proposal = rec()
+    rule = approvals.add_from(proposal, "analyzer")
+    assert rule is not None
+    real_find = approvals.find_match
+
+    def find_then_revoke(r, now=None):
+        found = real_find(r, now)
+        approvals.remove(rule.rule_id, by="someone")  # revoked between the match and the approval
+        return found
+
+    approvals.find_match = find_then_revoke  # type: ignore[method-assign]
+    assert approvals.apply(proposal) is None
+    assert proposal.status == Status.PROPOSED
+    assert approvals.match_counts == {}
 
 
 def test_file_rule_title_exact_narrows_the_rule(standing):

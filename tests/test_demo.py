@@ -70,7 +70,7 @@ def config_dir(tmp_path, simulator):
     """The demo's config directory as it is at runtime: with the tariff the simulator writes."""
     for path in CONFIG.glob("*.yaml"):
         (tmp_path / path.name).write_text(path.read_text())
-    simulator.write_tariff(tmp_path / "tariff.yaml")
+    simulator.write_tariff(tmp_path / "house" / "tariff.yaml")
     return tmp_path
 
 
@@ -149,9 +149,12 @@ def test_demo_runs_no_local_model_or_voice_and_never_shadows_the_key():
     demo, voice = compose_file("compose.demo.yaml")["services"], compose_file("compose.voice.yaml")["services"]
     assert demo["ollama"]["profiles"] == ["ollama"] and demo["ollama-pull"]["profiles"] == ["ollama"]
     assert set(voice) == {"scout", "first-brief"}, "voice uses the operator's echo and mask by URL"
-    for name in ("scout", "first-brief"):
-        assert "ANTHROPIC_API_KEY" not in str(demo[name].get("environment", {}))
-        assert "ANTHROPIC_API_KEY" not in str(voice[name].get("environment", {}))
+    # The whole service, not only ``environment``: ``env_file``, ``secrets``, ``command``, ``entrypoint`` or an
+    # anchor merged in could carry it too. Every service, and no ``$ANTHROPIC_API_KEY`` interpolation anywhere.
+    for file, services in (("compose.demo.yaml", demo), ("compose.voice.yaml", voice)):
+        for name, service in services.items():
+            assert "ANTHROPIC_API_KEY" not in str(service), f"{file}: {name} passes ANTHROPIC_API_KEY through"
+        assert not re.search(r"\$\{?ANTHROPIC_API_KEY", (QUICKSTART / file).read_text()), file
     assert gitignored(CONFIG, ".env"), "the demo's .env (the API key, the token) must be gitignored"
     assert "ollama" not in demo["scout"]["depends_on"]
     assert "ANTHROPIC_API_KEY" not in shell_function(DEMO / "demo.sh", "ensure_env"), "demo.sh never writes the key"
@@ -170,6 +173,28 @@ def test_shell_function_reads_past_a_parameter_expansion(tmp_path):
     # The whole body of f, up to its own closing brace: not cut at "${ENV_FILE}", and nothing of g.
     assert shell_function(script, "f") == '  echo "${HOME:-x}"\n  echo KEY >>"${ENV_FILE}"\n'
     assert shell_function(script, "g") == "  :\n"
+
+
+def test_the_simulator_sees_only_its_tariff_directory_and_runs_unprivileged():
+    """The simulator serves an unauthenticated control endpoint: it must never see demo/config, where .env holds the
+    API key and token and scout reloads its config, nor run as root."""
+    service = compose_file("compose.demo.yaml")["services"]["simulator"]
+    sources = [volume.split(":")[0] for volume in service["volumes"]]
+    assert sorted(sources) == ["./demo/config/house", "./demo/simulator"]
+    assert service["user"] == "${SIMULATOR_USER:-65534:65534}"
+    tariff = service["command"][service["command"].index("--tariff") + 1]
+    house = next(v.split(":")[1] for v in service["volumes"] if v.startswith("./demo/config/house:"))
+    assert Path(tariff).parent == Path(house)
+    for name in ("scout.yaml", "scout.voice.yaml"):  # scout reads what the simulator writes, through /config
+        assert yaml.safe_load((CONFIG / name).read_text())["files"]["tariff"] == "house/tariff.yaml"
+    assert (CONFIG / "house" / ".gitignore").is_file(), "the mount must exist in a checkout, or compose makes it root's"
+    assert 'chmod 1777 "$HERE/config/house"' in shell_function(DEMO / "demo.sh", "cmd_up")
+
+
+def test_grafana_takes_no_login_so_its_default_admin_opens_nothing():
+    env = compose_file("compose.demo.yaml")["services"]["grafana"]["environment"]
+    assert env["GF_AUTH_ANONYMOUS_ORG_ROLE"] == "Viewer"
+    assert env["GF_AUTH_DISABLE_LOGIN_FORM"] == "true" and env["GF_AUTH_BASIC_ENABLED"] == "false"
 
 
 def test_demo_is_published_on_loopback_only_and_writes_need_a_token():

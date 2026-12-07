@@ -314,14 +314,21 @@ class Dispatcher:
             self._refund_speak(reserved, message)
             return held("no speech synthesiser")
         report.synthesised = True
-        try:
-            results = list(
-                await asyncio.gather(
-                    *(self._run(b, message, lambda b=b: b.channel.play(audio, message)) for b in voice)
-                )  # type: ignore[attr-defined]
+        plays = [
+            asyncio.ensure_future(
+                self._run(b, message, lambda b=b: b.channel.play(audio, message))  # type: ignore[attr-defined]
             )
+            for b in voice
+        ]
+        try:
+            results = list(await asyncio.gather(*plays))
         except BaseException:
-            self._refund_speak(reserved, message)
+            # Cancelled mid-play: gather leaves a play that already finished alone, so the message may have been
+            # spoken. The unit goes back only if no play finished "sent".
+            if not any(
+                p.done() and not p.cancelled() and p.exception() is None and p.result().status == "sent" for p in plays
+            ):
+                self._refund_speak(reserved, message)
             raise
         if not any(r.status == "sent" for r in results):
             self._refund_speak(reserved, message)

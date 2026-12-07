@@ -110,3 +110,24 @@ def test_dockerignore_check_catches_a_dropped_directory():
     assert _ignored(".github/workflows/release.yml", [".github"])
     assert _ignored("src/pkg/__pycache__/x.pyc", ["**/__pycache__"])
     assert not _ignored("src/pkg/build.py", ["build"])
+
+
+def _release_tag_script() -> str:
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "release.yml").read_text())
+    [step] = [s for s in workflow["jobs"]["release-tag"]["steps"] if s.get("id") == "tag"]
+    return step["run"]
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(
+    "tag, final", [("v0.3.0", "true"), ("v10.20.30", "true"), ("v0.3.0-rc1", "false"), ("v0.3.0rc1", "false")]
+)
+def test_only_a_final_release_moves_latest(tmp_path, tag, final):
+    """A pre-release tag runs the same publish job: ``latest`` is enabled only when release-tag says final."""
+    meta = next(s for s in _image_steps() if s.get("id") == "meta")
+    assert "type=raw,value=latest,enable=${{ needs.release-tag.outputs.final == 'true' }}" in meta["with"]["tags"]
+    out = tmp_path / "out"
+    env = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF_NAME": tag, "GITHUB_SHA": "abc", "GITHUB_OUTPUT": str(out)}
+    subprocess.run(["bash", "-e", "-c", _release_tag_script()], env=env, check=True)
+    outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
+    assert outputs == {"tag": tag, "sha": "abc", "final": final}

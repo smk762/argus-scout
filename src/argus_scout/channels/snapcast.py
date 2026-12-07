@@ -346,8 +346,8 @@ class SnapcastChannel:
         for method, params in reversed(undo):
             try:
                 await self.rpc.call(method, params)
-            except ChannelError as exc:
-                errors.append(str(exc))
+            except Exception as exc:  # noqa: BLE001 — one failed revert must not skip the rest, nor mask the play
+                errors.append(str(exc) or type(exc).__name__)
                 log.warning("channel.snapcast.restore_failed", channel=self.config.name, error=str(exc))
         return errors
 

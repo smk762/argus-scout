@@ -5,7 +5,7 @@ Prometheus scrapes it like any exporter; scout never talks to it (scout reads Pr
 between scenarios on request, and writes a time-of-use tariff whose peak is happening *now*, so the
 tariff-shift scenario works whatever time of day the demo runs.
 
-    python simulator.py --port 9101 --tariff /config/tariff.yaml
+    python simulator.py --port 9101 --tariff /house/tariff.yaml
     curl -X POST localhost:9101/scenario/peak-batch     # normal | peak-batch | gpu-hot | gpu-critical
     curl localhost:9101/metrics
 

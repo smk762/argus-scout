@@ -699,8 +699,14 @@ class SqliteStore:
 
     # -- standing approvals (runtime rules) ---------------------------------------
     def load_runtime_rules(self) -> list[StandingRule]:
-        rows = self._query("SELECT data FROM standing_rules ORDER BY created_at, rule_id")
-        return [StandingRule.from_record(json.loads(r["data"])) for r in rows]
+        """Stored runtime rules. A row :meth:`StandingRule.from_record` refuses is skipped and logged, not loaded."""
+        rules: list[StandingRule] = []
+        for r in self._query("SELECT rule_id, data FROM standing_rules ORDER BY created_at, rule_id"):
+            try:
+                rules.append(StandingRule.from_record(json.loads(r["data"])))
+            except (ValueError, KeyError, TypeError) as exc:
+                log.error("store.bad_runtime_rule", rule_id=r["rule_id"], error=str(exc))
+        return rules
 
     def save_runtime_rule(self, rule: StandingRule) -> None:
         """Persist a runtime rule. File rules live in the YAML file and are refused."""

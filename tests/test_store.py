@@ -280,6 +280,23 @@ def test_runtime_rule_store_keeps_file_rules_out(store, write_file):
         store.save_runtime_rule(approvals.rules()[0])
 
 
+def test_a_stored_rule_that_fails_the_checks_is_skipped_not_loaded(store):
+    """A row written around scout (no selector, or a pattern check_pattern refuses) never becomes a rule."""
+    good = StandingApprovals(store=store).add_from(proposal(), "analyzer")
+    assert good is not None
+    with store._tx() as conn:
+        for rule_id, data in [
+            ("api-blank", {"rule_id": "api-blank", "scope": "analyzer", "origin": "api"}),
+            ("api-slow", {"rule_id": "api-slow", "analyzer": "power", "title_pattern": "(a+)+$", "origin": "api"}),
+        ]:
+            conn.execute(
+                "INSERT INTO standing_rules (rule_id, created_at, expires_at, data) VALUES (?, ?, NULL, ?)",
+                (rule_id, T0.isoformat(), json.dumps(data)),
+            )
+    assert [r.rule_id for r in store.load_runtime_rules()] == [good.rule_id]
+    assert [r.rule_id for r in StandingApprovals(store=store).rules()] == [good.rule_id]
+
+
 def test_guardrail_refusal_stores_nothing(store):
     approvals = StandingApprovals(store=store)
     with pytest.raises(ValueError):
