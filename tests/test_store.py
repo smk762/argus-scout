@@ -528,3 +528,15 @@ def test_a_failed_call_inside_a_transaction_leaves_nothing_even_if_the_caller_go
         assert store.consume_usage("2026-06-01", "voice", 10) == (True, 1)
     assert store.consume_usage("2026-06-01", "llm", 10) == (True, 2)  # the failed call's charge never landed
     assert store.consume_usage("2026-06-01", "voice", 10) == (True, 2)
+
+
+def test_a_nested_savepoint_that_fails_undoes_only_its_own_writes(store):
+    """Savepoints share one name at every depth: ROLLBACK TO must reach the innermost, not an outer one."""
+    with store.transaction(), store._tx():  # the _tx() is depth 1: its writes survive
+        assert store.consume_usage("2026-06-01", "llm", 10) == (True, 1)
+        with pytest.raises(ValueError, match="inner"), store._tx():  # depth 2 fails after a write
+            store.consume_usage("2026-06-01", "voice", 10)
+            raise ValueError("inner")
+        assert store.consume_usage("2026-06-01", "llm", 10) == (True, 2)
+    assert store.consume_usage("2026-06-01", "llm", 10) == (True, 3)  # both depth-1 writes committed
+    assert store.consume_usage("2026-06-01", "voice", 10) == (True, 1)  # the depth-2 write never landed

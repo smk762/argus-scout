@@ -307,21 +307,22 @@ class SqliteStore:
                 # Inside transaction(): join it as a savepoint, and let the outermost commit or roll back. A call
                 # that fails undoes its own writes, so a caller that catches the error and goes on commits none of
                 # them (and the error still reaches the outermost block if nobody catches it).
-                savepoint = f"scout_tx_{self._tx_depth}"
-                self._conn.execute(f"SAVEPOINT {savepoint}")  # the name is ours, never input
+                # One fixed name at every depth: ROLLBACK TO and RELEASE act on the most recent savepoint of that
+                # name, so nested ones unwind as a stack, and no SQL is ever built from a string.
+                self._conn.execute("SAVEPOINT scout_tx")
                 self._tx_depth += 1
                 try:
                     yield self._conn
                 except BaseException:
                     if self._conn.in_transaction:  # SQLite may have rolled the whole transaction back already
                         try:
-                            self._conn.execute(f"ROLLBACK TO {savepoint}")
-                            self._conn.execute(f"RELEASE {savepoint}")
+                            self._conn.execute("ROLLBACK TO scout_tx")
+                            self._conn.execute("RELEASE scout_tx")
                         except sqlite3.Error as exc:
                             log.warning("store.rollback_failed", error=str(exc))
                     raise
                 else:
-                    self._conn.execute(f"RELEASE {savepoint}")
+                    self._conn.execute("RELEASE scout_tx")
                 finally:
                     self._tx_depth -= 1
                 return
