@@ -145,7 +145,7 @@ async def test_query_builds_the_url_and_uses_the_guarded_fetch():
     assert parts.path == "/api/v1/query"
     assert parse_qs(parts.query) == {"query": ['up{job="node"}'], "time": [f"{T0.timestamp():.3f}"]}
     assert kwargs["method"] == "GET"
-    assert kwargs["allow_hosts"] == ["prometheus.lan:9090"]
+    assert kwargs["allow_hosts"] == ["http://prometheus.lan:9090"]
     assert kwargs["max_redirects"] == 0
 
 

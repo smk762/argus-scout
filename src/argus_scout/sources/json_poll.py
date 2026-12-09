@@ -45,9 +45,9 @@ default) the poll job closes this source's open events the response no longer li
 since a skipped item's event can't be told apart from a cleared one. A failed poll raises, and resolves nothing.
 
 **Fetching.** Through ``argus_cortex.net.afetch``: resolved addresses are checked and pinned, the body
-is capped and the whole fetch has a deadline. The configured host (and port) goes in ``allow_hosts``,
-because a status endpoint on the LAN is normal for a homelab; a redirect to any other host, or to
-another port on the same host, still has to pass the public-address rule, and drops the auth header
+is capped and the whole fetch has a deadline. The configured scheme, host and port go in ``allow_hosts``
+(``scheme://host:port``), because a status endpoint on the LAN is normal for a homelab; a redirect to any
+other host, or to another port or scheme on the same host, still has to pass the public-address rule, and drops the auth header
 when it changes origin.
 """
 

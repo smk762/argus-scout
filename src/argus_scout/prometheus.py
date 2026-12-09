@@ -4,8 +4,8 @@ Prometheus is scout's source of truth for telemetry. Scout asks it questions wit
 (``/api/v1/query`` and ``/api/v1/query_range``) and never scrapes, probes or connects to the hosts
 Prometheus monitors. The only URL this client ever fetches is under the configured ``base_url``:
 
-- every request goes through ``argus_cortex.net.afetch`` with the configured host (and port) as the
-  only allowlisted host, so a LAN Prometheus is reachable but nothing else on the LAN is;
+- every request goes through ``argus_cortex.net.afetch`` with the configured scheme, host and port as
+  the only allowlisted origin, so a LAN Prometheus is reachable but nothing else on the LAN is;
 - redirects are not followed (``max_redirects=0``), so a misbehaving Prometheus can't bounce a query
   somewhere else;
 - only GET is used; there is no write, admin or remote-write path in this module.
