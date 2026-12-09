@@ -111,7 +111,7 @@ class MaskConfig(ChannelSettings):
 
     kind: Literal["mask"]
     url: HttpUrl
-    """The argus-mask server. Only that host and port are contacted, with no redirects. Left out, it is the
+    """The argus-mask server. Only that scheme, host and port are contacted, with no redirects. Left out, it is the
     suite-wide ``ARGUS_MASK_URL`` (the environment, then the suite settings file; ``argus_cortex.peers``)."""
     face: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
     """A face id or alias the server serves."""

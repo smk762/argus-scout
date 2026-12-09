@@ -235,8 +235,8 @@ class JsonPollSource(SourceSettings):
 
     kind: Literal["json_poll"]
     url: HttpUrl
-    """The status endpoint to GET. Only this host and port are allowed (a LAN address is fine); a redirect to
-    another host must pass the public-address rule."""
+    """The status endpoint to GET. Only this scheme, host and port are allowed (a LAN address is fine); a redirect
+    to another host, port or scheme must pass the public-address rule."""
     interval: float = Field(default=60.0, gt=0, description="Seconds between polls.")
     items: str | None = None
     """Dotted path to the list of items in the response (``data.alerts``). Unset: the response is one item."""
@@ -416,7 +416,8 @@ class WebhookChannel(ChannelSettings):
 
     kind: Literal["webhook"]
     url: HttpUrl
-    """Where to POST. Only this host and port are contacted (a LAN receiver is fine); redirects are never followed."""
+    """Where to POST. Only this scheme, host and port are contacted (a LAN receiver is fine); redirects are never
+    followed."""
     token_env: EnvName | None = None
     """Env var holding a bearer token to send. Unset: no Authorization header."""
     secret_env: EnvName | None = None

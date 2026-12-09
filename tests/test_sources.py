@@ -252,7 +252,7 @@ async def test_poll_once_uses_the_guarded_fetch_with_config_host_allowed():
     assert len(events) == 2
     [(url, kwargs)] = calls
     assert url == POLL.url
-    assert kwargs["allow_hosts"] == ["status.lan:9093"]
+    assert kwargs["allow_hosts"] == ["http://status.lan:9093"]
     assert kwargs["headers"]["Authorization"] == "Bearer abc"
     assert kwargs["max_bytes"] <= 4 * 1024 * 1024
 
@@ -320,10 +320,29 @@ async def test_a_redirect_off_the_configured_host_and_port_must_pass_the_public_
     assert len(seen) == 1  # the hop was refused before any request went to it
 
 
+async def test_a_redirect_to_another_scheme_on_the_configured_host_and_port_must_pass_the_public_address_rule():
+    """The allow-list entry pins the scheme as well (argus-cortex#302): ``http://status.lan:9093`` redirecting to
+    ``https://status.lan:9093`` is another origin, so on a private address the hop is refused."""
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/redirect":
+            return httpx.Response(302, headers={"location": "https://status.lan:9093/"})
+        return httpx.Response(200, json=ALERTS)
+
+    fetcher = functools.partial(afetch, transport=httpx.MockTransport(handler), resolve=lambda host, port: ["10.0.0.5"])
+    redirecting = POLL.model_copy(update={"url": "http://status.lan:9093/redirect"})
+    with pytest.raises(SourceError, match="non-public address"):
+        await poll_once(redirecting, environ={"ALERTS_AUTH": "x"}, fetcher=fetcher)
+    assert len(seen) == 1  # the hop was refused before any request went to it
+
+
 def test_allow_host():
-    assert allow_host("https://status.example/x") == "status.example:443"
-    assert allow_host("http://Status.lan/x") == "status.lan:80"
-    assert allow_host("http://[fd00::1]:8080/") == "[fd00::1]:8080"
+    assert allow_host("https://status.example/x") == "https://status.example:443"
+    assert allow_host("http://Status.lan/x") == "http://status.lan:80"
+    assert allow_host("HTTP://status.lan.:9093/") == "http://status.lan:9093"
+    assert allow_host("http://[fd00::1]:8080/") == "http://[fd00::1]:8080"
 
 
 # --- registry ------------------------------------------------------------------------------------------------

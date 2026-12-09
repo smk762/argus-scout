@@ -147,9 +147,9 @@ any item was skipped as malformed, resolves nothing. Turn it off for an endpoint
 
 **Auth and limits.** `auth_env` names the variable whose value goes in `auth_header` (default `Authorization`),
 so `SCOUT_BACKUPS_AUTH=Bearer <TOKEN>` in `.env`. If the variable is unset the poll fails rather than going out
-without credentials. Only the configured host and port are reachable (a LAN address is fine). A redirect is
-checked again: to the same host and port it is allowed, and to anything else (another host, or another port on the
-same host) it must pass the public-address rule. A hop that changes the scheme, host or port drops the auth header. Responses are capped at 4 MiB and 500
+without credentials. Only the configured scheme, host and port are reachable (a LAN address is fine). A redirect
+is checked again: to the same scheme, host and port it is allowed, and to anything else (another host, or another port
+or scheme on the same host, such as `http://` to `https://`) it must pass the public-address rule. A hop that changes the scheme, host or port drops the auth header. Responses are capped at 4 MiB and 500
 items, and a poll gives up after 30 seconds.
 
 **Try it** without writing anything, then for real:

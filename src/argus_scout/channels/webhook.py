@@ -17,9 +17,9 @@ Headers: ``Content-Type: application/json``, ``X-Scout-Delivery`` (the message k
 carries the same key, so a receiver can drop repeats), ``X-Scout-Timestamp`` (Unix seconds) and, with a
 secret, ``X-Scout-Signature: sha256=<hex>``: HMAC-SHA256 over ``<timestamp>.<body>``.
 
-**Fetching** goes through ``argus_cortex.net.afetch`` with only the configured host (and port) in
+**Fetching** goes through ``argus_cortex.net.afetch`` with only the configured scheme, host and port in
 ``allow_hosts``, the same as the ``json_poll`` source: a LAN receiver is normal for a homelab, any other
-host still has to pass the public-address rule, and a POST is never redirected. The response body is
+origin still has to pass the public-address rule, and a POST is never redirected. The response body is
 capped and ignored. A channel only sends: nothing a receiver answers is acted on.
 """
 

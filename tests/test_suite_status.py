@@ -159,7 +159,7 @@ async def test_a_reading_asks_only_the_configured_prometheus_with_read_only_inst
         parts = urlsplit(url)
         assert f"{parts.scheme}://{parts.netloc}" == BASE and parts.path == "/api/v1/query"
         assert kwargs["method"] == "GET" and kwargs["max_redirects"] == 0
-        assert kwargs["allow_hosts"] == ["prometheus.lan:9090"]
+        assert kwargs["allow_hosts"] == ["http://prometheus.lan:9090"]
 
 
 NETWORK_PACKAGES = {"httpx", "socket", "urllib3", "requests", "aiohttp", "websockets"}
