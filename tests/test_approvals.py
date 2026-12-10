@@ -128,7 +128,21 @@ def test_a_rule_that_names_no_selector_is_refused_not_a_blanket_approval(standin
 
 
 @pytest.mark.parametrize(
-    "pattern", ["(a+)+$", "(\\w+\\s?)*x", "(.*,)*end", "(?:x|(y+))*", "(a+){1,30}$", "(a+){4}$", "((a+){2}){2}$"]
+    "pattern",
+    [
+        "(a+)+$",
+        "(\\w+\\s?)*x",
+        "(.*,)*end",
+        "(?:x|(y+))*",
+        "(a+){1,30}$",
+        "(a+){4}$",
+        "((a+){2}){2}$",
+        # inside a conditional's either arm, an atomic group or a possessive repeat: still backtracked within
+        "(x)?(?(1)(a+)+$|b)",
+        "(x)?(?(1)b|(a+)+$)",
+        "(?>(a+)+b)",
+        "(?:(a+)+b)++",
+    ],
 )
 def test_a_pattern_that_repeats_a_repeat_is_refused(standing, pattern):
     from argus_scout.approvals import check_pattern
@@ -143,7 +157,17 @@ def test_a_pattern_that_repeats_a_repeat_is_refused(standing, pattern):
 
 @pytest.mark.parametrize(
     "pattern",
-    ["(defer|shift).*off-?peak", "fan curve", "(\\d+\\.){3}\\d+", "(a+){2}", "(ab){1,30}", "(a++)+", "(?>a+)+"],
+    [
+        "(defer|shift).*off-?peak",
+        "fan curve",
+        "(\\d+\\.){3}\\d+",
+        "(a+){2}",
+        "(ab){1,30}",
+        "(a++)+",
+        "(?>a+)+",
+        "(x)?(?(1)a+|b)",
+        "(?>ab+)c",
+    ],
 )
 def test_ordinary_and_possessive_patterns_are_allowed(pattern):
     from argus_scout.approvals import check_pattern

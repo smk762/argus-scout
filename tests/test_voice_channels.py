@@ -423,6 +423,42 @@ async def test_a_restore_call_that_raises_anything_still_restores_the_rest(tmp_p
     assert reverts == ["Client.SetVolume", "Group.SetStream"]  # the volume revert raised; the stream one still went
 
 
+async def test_a_cancel_during_the_restore_still_sends_every_revert(tmp_path, monkeypatch):
+    """A cancel that lands while a revert is in flight neither drops the reverts after it nor goes unreported."""
+    rpc, reverts = StatefulRpc(), []
+    set_up, reverting, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def call(method, params=None):
+        if set_up.is_set():
+            reverts.append(method)
+            if len(reverts) == 1:
+                reverting.set()
+                await release.wait()  # the first revert is in flight when the cancel lands
+        return await StatefulRpc.call(rpc, method, params)
+
+    def fake_play(cfg, data, duration, stop=None):
+        set_up.set()
+        return time.monotonic() - duration
+
+    monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
+    channel = SnapcastChannel(
+        snap_cfg(
+            tmp_path / "x.fifo", control="tcp://snap:1705", stream="scout", groups=["g1"], volume=70, restore_delay=0
+        )
+    )
+    channel.rpc = SimpleNamespace(call=call)
+    task = asyncio.create_task(channel.play(speech(), message()))
+    await asyncio.wait_for(reverting.wait(), 2)
+    task.cancel()
+    await asyncio.sleep(0.01)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 2)
+    assert reverts == ["Client.SetVolume", "Group.SetStream"]
+    assert (rpc.percent, rpc.muted) == (30, True)
+    assert not channel._playing.locked()
+
+
 async def test_concurrent_snapcast_plays_queue_and_leave_the_settings_as_they_were(tmp_path, monkeypatch):
     rpc = StatefulRpc()
 

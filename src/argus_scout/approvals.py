@@ -30,6 +30,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from re._parser import SubPattern as _SubPattern
 from re._parser import parse as _sre_parse
 from typing import Any, Literal, Protocol
 from uuid import uuid4
@@ -77,13 +78,25 @@ _MAX_OUTER_REPEATS = 3
 
 def _nested_repeat(items: Any, outer: float = 1) -> bool:
     """Whether a parsed pattern runs something that repeats a variable number of times more than
-    :data:`_MAX_OUTER_REPEATS` times over (``outer`` is the product of the enclosing repeats' upper bounds)."""
+    :data:`_MAX_OUTER_REPEATS` times over (``outer`` is the product of the enclosing repeats' upper bounds).
+
+    An atomic group or possessive repeat is never backtracked into from outside, so the repeats around it don't
+    count against what it holds; but the engine still backtracks freely inside it while matching it, so what it
+    holds is checked on its own (``(?>(a+)+b)`` is refused, ``(?>a+)+`` is not). An opcode that holds a
+    subpattern and isn't handled here counts as nested, so a construct this walker doesn't know fails closed."""
     for op, av in items:
         if op in (_sre.MAX_REPEAT, _sre.MIN_REPEAT):
             low, high, inner = av
             if outer > _MAX_OUTER_REPEATS and high != low:
                 return True
             if _nested_repeat(inner, outer * (math.inf if high == _sre.MAXREPEAT else high)):
+                return True
+        elif op is _sre.POSSESSIVE_REPEAT:  # X{m,n}+ is (?>X{m,n}): its body is checked on its own
+            _low, high, inner = av
+            if _nested_repeat(inner, math.inf if high == _sre.MAXREPEAT else high):
+                return True
+        elif op is _sre.ATOMIC_GROUP:
+            if _nested_repeat(av):
                 return True
         elif op is _sre.SUBPATTERN:
             if _nested_repeat(av[-1], outer):
@@ -94,7 +107,12 @@ def _nested_repeat(items: Any, outer: float = 1) -> bool:
         elif op in (_sre.ASSERT, _sre.ASSERT_NOT):
             if _nested_repeat(av[1], outer):
                 return True
-        # ATOMIC_GROUP and POSSESSIVE_REPEAT never backtrack into: what they hold is safe to repeat.
+        elif op is _sre.GROUPREF_EXISTS:  # (?(1)yes|no)
+            _group, yes, no = av
+            if _nested_repeat(yes, outer) or (no is not None and _nested_repeat(no, outer)):
+                return True
+        elif any(isinstance(arg, _SubPattern) for arg in (av if isinstance(av, (tuple, list)) else (av,))):
+            return True
     return False
 
 
