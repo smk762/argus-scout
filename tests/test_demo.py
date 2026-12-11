@@ -208,7 +208,11 @@ def test_demo_is_published_on_loopback_only_and_writes_need_a_token():
     for name in ("compose.demo.yaml", "compose.voice.yaml"):
         for service in compose_file(name)["services"].values():
             for port in service.get("ports", []):
-                assert ":-127.0.0.1:" in port, f"{name}: {port} must default to loopback"
+                text = str(port)
+                # Hard-coded loopback, or ``${VAR:-127.0.0.1:...}``; never a bare or non-loopback publish.
+                assert text.startswith("127.0.0.1:") or ":-127.0.0.1:" in text, (
+                    f"{name}: {port} must publish on loopback only"
+                )
 
 
 @pytest.mark.parametrize("hour,minute", [(12, 0), (0, 10), (23, 40)])
@@ -399,9 +403,9 @@ def test_the_simulator_answers_a_malformed_request_line(simulator):
 
 def test_the_simulator_listens_on_loopback_unless_compose_asks_and_publishes_on_loopback(simulator):
     """POST /scenario/ has no auth, so the script defaults to loopback; compose opens it to the compose network
-    (Prometheus scrapes it there) and publishes it on the host's loopback only."""
+    (Prometheus scrapes it there) and publishes it on the host's loopback only (no SIMULATOR_PUBLISH override)."""
     assert simulator.parse_args([]).host == "127.0.0.1"
     service = compose_file("compose.demo.yaml")["services"]["simulator"]
     command = service["command"]
     assert simulator.parse_args(command[2:]).host == "0.0.0.0"
-    assert all(str(port).startswith("${SIMULATOR_PUBLISH:-127.0.0.1:") for port in service["ports"])
+    assert service["ports"] == ["127.0.0.1:9101:9101"]
