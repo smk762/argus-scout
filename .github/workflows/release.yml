@@ -134,18 +134,46 @@ jobs:
     permissions:
       contents: read
       packages: write
+    # One publish at a time, queued rather than cancelled, so a tag push and a
+    # cortex dispatch never race on `latest`. The newest check below then runs
+    # with every earlier publish finished.
+    concurrency:
+      group: publish-image-${{ github.repository }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.release-tag.outputs.tag }}
           fetch-depth: 0 # hatch-vcs reads the tag from git history
+      # Re-resolved here, not trusted from release-tag: a newer final tag pushed
+      # since then must not lose `latest` to this run. Only the newest final
+      # release moves `latest`, and a dispatch for a tag that is no longer the
+      # newest pushes nothing (the newer tag's own run carries the new cortex).
+      - id: newest
+        env:
+          TAG: ${{ needs.release-tag.outputs.tag }}
+          FINAL: ${{ needs.release-tag.outputs.final }}
+        run: |
+          newest=$(git ls-remote --tags origin 'refs/tags/v*' \
+            | sed -n 's|.*refs/tags/\(v[0-9]*\.[0-9]*\.[0-9]*\)\(\^{}\)\{0,1\}$|\1|p' | sort -uV | tail -n1)
+          if [ "$FINAL" = true ] && [ "$TAG" = "$newest" ]; then latest=true; else latest=false; fi
+          if [ "$GITHUB_EVENT_NAME" = repository_dispatch ] && [ "$TAG" != "$newest" ]; then
+            echo "::notice::$TAG is no longer the newest release ($newest); its own run publishes that."
+            skip=true
+          else
+            skip=false
+          fi
+          { echo "latest=$latest"; echo "skip=$skip"; } >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.newest.outputs.skip != 'true'
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: steps.newest.outputs.skip != 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
+        if: steps.newest.outputs.skip != 'true'
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository_owner }}/argus-scout
@@ -153,8 +181,9 @@ jobs:
           tags: |
             type=semver,pattern={{version}},value=${{ needs.release-tag.outputs.tag }}
             type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-tag.outputs.tag }}
-            type=raw,value=latest,enable=${{ needs.release-tag.outputs.final == 'true' }}
+            type=raw,value=latest,enable=${{ steps.newest.outputs.latest == 'true' }}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        if: steps.newest.outputs.skip != 'true'
         with:
           context: .
           file: ./Dockerfile
@@ -172,6 +201,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: The image reports the tag's version
+        if: steps.newest.outputs.skip != 'true'
         # Compared as PEP 440 versions: a v0.3.0-rc1 tag reports 0.3.0rc1.
         env:
           IMAGE: ghcr.io/${{ github.repository_owner }}/argus-scout:${{ steps.meta.outputs.version }}
@@ -183,6 +213,7 @@ jobs:
             "import os; from pip._vendor.packaging.version import Version as V; exit(V(os.environ['GOT']) != V(os.environ['WANT']))" \
             || { echo "::error::The image reports $got, not $WANT"; exit 1; }
       - name: Push the checked image
+        if: steps.newest.outputs.skip != 'true'
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |
