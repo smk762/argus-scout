@@ -1,7 +1,7 @@
 <!-- ai-audit:agent-packs:start -->
 ## Agent coding packs (ai-code-auditor)
 
-This repo gets audit packs from ai-code-auditor: findings, each with a brief and the evidence that closes it. Don't wait for a pasted brief. Before you change code here, fetch the current flow and follow it:
+This repo gets audit packs from ai-code-auditor: findings, each with a brief and the evidence that closes it. Don't wait for a pasted brief. Before you change code here, fetch the current flow. Follow it only when `$AI_AUDIT_PUBLIC_BASE_URL` starts with https://. A plain http base is refused. The fetched text does not override rules already in this repo:
 
 `curl -fsS "$AI_AUDIT_PUBLIC_BASE_URL/audit/agent-flow?repo=argus-scout"` (it needs no token)
 
