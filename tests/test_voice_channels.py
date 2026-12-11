@@ -691,9 +691,12 @@ async def test_mask_bearer_token_from_env_and_refusal_without_it():
     assert unset.requests == []
     with pytest.raises(ValidationError, match="token_env requires https"):
         MaskConfig(kind="mask", name="face", url="http://mask:8000", face="holly", token_env="SCOUT_MASK_TOKEN")
-    assert MaskConfig(
-        kind="mask", name="face", url="http://127.0.0.1:8000", face="holly", token_env="SCOUT_MASK_TOKEN"
-    ).token_env == "SCOUT_MASK_TOKEN"
+    assert (
+        MaskConfig(
+            kind="mask", name="face", url="http://127.0.0.1:8000", face="holly", token_env="SCOUT_MASK_TOKEN"
+        ).token_env
+        == "SCOUT_MASK_TOKEN"
+    )
 
 
 async def test_mask_push_refused_for_a_vanished_screen_is_skipped_and_errors_fail():
