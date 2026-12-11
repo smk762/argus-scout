@@ -147,7 +147,10 @@ def test_publish_image_serializes_and_rechecks_newest_before_latest(tmp_path, mo
         "group": "publish-image-${{ github.repository }}",
         "cancel-in-progress": False,
     }
-    assert "steps.newest.outputs.latest == 'true'" in next(s for s in job["steps"] if s.get("id") == "meta")["with"]["tags"]
+    assert (
+        "steps.newest.outputs.latest == 'true'"
+        in next(s for s in job["steps"] if s.get("id") == "meta")["with"]["tags"]
+    )
 
     # Stub ls-remote: v0.2.0 is what release-tag handed us; v0.3.0 is now tip.
     bin_dir = tmp_path / "bin"
