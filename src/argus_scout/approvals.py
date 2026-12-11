@@ -55,9 +55,7 @@ def normalise_title(title: str) -> str:
 _HIGH_IMPACT = r"high|critical|major|significant|severe"
 _LOW_IMPACT = r"low|minor|small|negligible|marginal"
 # "no significant impact" / "not high" must not count as that keyword.
-_NEGATED_IMPACT = re.compile(
-    rf"\b(?:no|not|without|never)\s+(?:\w+\s+){{0,2}}(?:{_HIGH_IMPACT}|{_LOW_IMPACT})\b"
-)
+_NEGATED_IMPACT = re.compile(rf"\b(?:no|not|without|never)\s+(?:\w+\s+){{0,2}}(?:{_HIGH_IMPACT}|{_LOW_IMPACT})\b")
 
 
 def impact_level(rec: Recommendation) -> str:
