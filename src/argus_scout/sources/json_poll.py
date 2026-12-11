@@ -117,6 +117,9 @@ def _digest(value: Any) -> str:
 
 def _configured_id(cfg: JsonPollSource, item: Any) -> str:
     paths = [cfg.id] if isinstance(cfg.id, str) else list(cfg.id or [])
+    if not paths:
+        # Config rejects id: [], but a bypass would stamp every item "{name}:"; refuse here too.
+        raise InvalidEvent("id: no paths configured")
     values = []
     for path in paths:
         value = lookup(item, path)

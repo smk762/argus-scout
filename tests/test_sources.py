@@ -199,6 +199,14 @@ def test_configured_ids_never_collide_across_json_types():
     assert as_int.startswith("am:") and as_float.startswith("am:")
 
 
+def test_empty_configured_id_paths_are_rejected():
+    # Config already rejects id: []; _configured_id must too so a bypass can't merge every item onto "{name}:".
+    empty = AM.model_construct(**{**AM.model_dump(), "id": []})
+    mapped = map_response(empty, _am(("a", "warning"), ("b", "warning")))
+    assert mapped.events == []
+    assert all("id: no paths configured" in s for s in mapped.skipped)
+
+
 def test_derived_id_ignores_volatile_fields_but_keeps_payload_identity():
     cfg = JsonPollSource(kind="json_poll", name="jobs", url="http://backups:8080/status", items="jobs")
     base = {"summary": "Backup late", "payload": {"job": "nas"}}
