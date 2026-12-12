@@ -142,12 +142,17 @@ class Completion:
 
 def clean_output(text: str, *, max_chars: int) -> str:
     """Model output made safe to store and display: no ``<think>`` blocks, no control characters (newlines
-    and tabs kept), trimmed and capped at ``max_chars``. It stays plain text; nothing interprets it."""
-    text = _THINK.sub("", text)
+    and tabs kept), trimmed and capped at ``max_chars`` (the ``…`` of a cut answer included). It stays plain
+    text; nothing interprets it.
+
+    Control characters go first and ``<think>`` blocks are removed until none is left, so a tag that only reads
+    as one once a control character or an inner block is gone is removed as well."""
     text = "".join(ch for ch in text if ch in "\n\t" or unicodedata.category(ch)[0] != "C")
+    while (without := _THINK.sub("", text)) != text:
+        text = without
     text = text.strip()
     if len(text) > max_chars:
-        text = text[:max_chars].rstrip() + "…"
+        text = text[: max_chars - 1].rstrip() + "…" if max_chars > 0 else ""
     return text
 
 
