@@ -5,6 +5,7 @@ import json
 import sys
 import textwrap
 from importlib.metadata import EntryPoint
+from pathlib import Path
 
 import httpx
 import pytest
@@ -197,6 +198,12 @@ def test_derived_id_ignores_volatile_fields_but_keeps_payload_identity():
     other = map_response(cfg, {"jobs": [{**base, "payload": {"job": "laptop"}}]})
     assert other.events[0].event_id != one.events[0].event_id
     assert not one.warnings
+    # A counter in payload changes the derived id every poll; the docs must say to set id: or keep payload stable.
+    churn = map_response(cfg, {"jobs": [{**base, "payload": {"job": "nas", "age_hours": 3}}]})
+    assert churn.events[0].event_id != one.events[0].event_id
+    sources_doc = (Path(__file__).resolve().parent.parent / "docs" / "sources.md").read_text()
+    assert "Payload must be stable identity" in sources_doc
+    assert "Prefer `id:` whenever payload can change" in sources_doc
 
 
 def test_a_polled_item_cannot_post_as_another_source():
