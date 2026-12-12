@@ -188,6 +188,25 @@ def test_configured_ids_never_collide_on_the_separator_or_whitespace():
     )
 
 
+def test_configured_ids_never_collide_across_json_types():
+    # JSON number 1 and string "1" both stringify to "1"; the readable form is strings-only so they stay apart.
+    cfg = AM.model_copy(update={"id": "labels.instance"})
+    as_int = map_response(cfg, {"alerts": [{"labels": {"alertname": "X", "instance": 1}}]}).events[0].event_id
+    as_str = map_response(cfg, {"alerts": [{"labels": {"alertname": "X", "instance": "1"}}]}).events[0].event_id
+    as_float = map_response(cfg, {"alerts": [{"labels": {"alertname": "X", "instance": 1.0}}]}).events[0].event_id
+    assert as_str == "am:1"
+    assert as_int != as_str and as_float != as_str and as_int != as_float
+    assert as_int.startswith("am:") and as_float.startswith("am:")
+
+
+def test_empty_configured_id_paths_are_rejected():
+    # Config already rejects id: []; _configured_id must too so a bypass can't merge every item onto "{name}:".
+    empty = AM.model_construct(**{**AM.model_dump(), "id": []})
+    mapped = map_response(empty, _am(("a", "warning"), ("b", "warning")))
+    assert mapped.events == []
+    assert all("id: no paths configured" in s for s in mapped.skipped)
+
+
 def test_derived_id_ignores_volatile_fields_but_keeps_payload_identity():
     cfg = JsonPollSource(kind="json_poll", name="jobs", url="http://backups:8080/status", items="jobs")
     base = {"summary": "Backup late", "payload": {"job": "nas"}}
