@@ -10,6 +10,19 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
 authors = [{ name = "smk762" }]
+keywords = [
+    "homelab",
+    "telemetry",
+    "monitoring",
+    "observability",
+    "prometheus",
+    "promql",
+    "briefings",
+    "recommendations",
+    "self-hosted",
+    "infrastructure",
+    "argus",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -59,6 +72,7 @@ Homepage = "https://dragonhound.dev/packages/scout/"
 Documentation = "https://docs.dragonhound.dev/packages/scout/"
 Repository = "https://github.com/smk762/argus-scout"
 Issues = "https://github.com/smk762/argus-scout/issues"
+"Argus suite" = "https://dragonhound.dev/#suite"
 
 [tool.hatch.version]
 source = "vcs"
