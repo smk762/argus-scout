@@ -6,6 +6,7 @@ from __future__ import annotations
 import fnmatch
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -167,6 +168,16 @@ def shell_function(path: Path, name: str) -> str:
     return match.group(1)
 
 
+def live_shell_statements(body: str) -> list[str]:
+    """Executable statements in a shell function body: comments and blank lines dropped."""
+    out = []
+    for line in body.splitlines():
+        code = line.split("#", 1)[0].rstrip()
+        if code.strip():
+            out.append(code.strip())
+    return out
+
+
 def test_shell_function_reads_past_a_parameter_expansion(tmp_path):
     script = tmp_path / "s.sh"
     script.write_text('f() {\n  echo "${HOME:-x}"\n  echo KEY >>"${ENV_FILE}"\n}\n\ng() {\n  :\n}\n')
@@ -175,7 +186,13 @@ def test_shell_function_reads_past_a_parameter_expansion(tmp_path):
     assert shell_function(script, "g") == "  :\n"
 
 
-def test_the_simulator_sees_only_its_tariff_directory_and_runs_unprivileged():
+def test_live_shell_statements_ignore_commented_chmod():
+    body = '  # chmod 1777 "$HERE/config/house"\n  true\n'
+    assert live_shell_statements(body) == ["true"]
+    assert 'chmod 1777 "$HERE/config/house"' not in live_shell_statements(body)
+
+
+def test_the_simulator_sees_only_its_tariff_directory_and_runs_unprivileged(tmp_path):
     """The simulator serves an unauthenticated control endpoint: it must never see demo/config, where .env holds the
     API key and token and scout reloads its config, nor run as root."""
     service = compose_file("compose.demo.yaml")["services"]["simulator"]
@@ -188,7 +205,13 @@ def test_the_simulator_sees_only_its_tariff_directory_and_runs_unprivileged():
     for name in ("scout.yaml", "scout.voice.yaml"):  # scout reads what the simulator writes, through /config
         assert yaml.safe_load((CONFIG / name).read_text())["files"]["tariff"] == "house/tariff.yaml"
     assert (CONFIG / "house" / ".gitignore").is_file(), "the mount must exist in a checkout, or compose makes it root's"
-    assert 'chmod 1777 "$HERE/config/house"' in shell_function(DEMO / "demo.sh", "cmd_up")
+    # Live statement in cmd_up (not a comment), and that statement actually sets sticky+world-writable.
+    chmod_line = 'chmod 1777 "$HERE/config/house"'
+    assert chmod_line in live_shell_statements(shell_function(DEMO / "demo.sh", "cmd_up"))
+    target = tmp_path / "config" / "house"
+    target.mkdir(parents=True)
+    subprocess.run(["bash", "-c", chmod_line], env={**os.environ, "HERE": str(tmp_path)}, check=True)
+    assert target.stat().st_mode & 0o7777 == 0o1777
 
 
 def test_grafana_takes_no_login_so_its_default_admin_opens_nothing():
