@@ -780,8 +780,9 @@ class BudgetConfig(_Section):
     synthesis) and ``speak`` (each spoken message). Counts live in the store and reset at midnight in
     ``schedule.timezone``."""
     block_manual: bool = False
-    """Refuse over-cap work done while serving an HTTP request too. Off: such work goes through and is logged.
-    Scheduled jobs, the CLI and reports written or delivered over HTTP are always held to the caps."""
+    """Refuse over-cap work done while serving an HTTP request too. Off: other HTTP work may go through and is
+    logged; reports written or delivered over HTTP never do, whatever this flag says, exactly as the CLI and the
+    scheduler are held."""
 
 
 class ServerConfig(_Section):

@@ -16,6 +16,17 @@ def test_config_reference_matches_the_schema():
     assert DOC.read_text() == render(), "docs/config.md is stale: run `make docs` and commit it"
 
 
+def test_block_manual_description_matches_report_cap_behaviour():
+    # Reports over HTTP are always capped (api.md / reports routes); the field text must not also say
+    # that such HTTP work "goes through" when the flag is off.
+    from argus_scout.configdoc import describe
+
+    text = describe(cfg.BudgetConfig, "block_manual", cfg.BudgetConfig.model_fields["block_manual"])
+    assert "reports written or delivered over HTTP never do" in text
+    assert "such work goes through" not in text
+    assert text in DOC.read_text()
+
+
 def test_every_section_and_key_is_documented():
     text = render()
     for name in cfg.ScoutConfig.model_fields:
