@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from argus_scout.approvals import StandingApprovals, briefing_lines, impact_level, normalise_title
+from argus_scout.approvals import StandingApprovals, briefing_lines, guardrail_block, impact_level, normalise_title
 from argus_scout.recommendations import Confidence, Recommendation, Status
 from argus_scout.severity import Severity
 
@@ -312,6 +312,15 @@ def test_impact_levels():
     assert impact_level(Recommendation(impact="not minor")) == "medium"
     assert impact_level(Recommendation(impact="minor, could become high")) == "medium"
     assert impact_level(Recommendation(impact="without major cost")) == "medium"
+
+
+def test_guardrail_blocks_a_mixed_impact_but_not_a_negated_one():
+    """The guardrail fails closed where ``impact_level`` says medium: a high word beside a low one still blocks."""
+    assert guardrail_block(Recommendation(impact="minor, could become high")) == "high impact"
+    assert guardrail_block(Recommendation(impact=" high low")) == "high impact"
+    assert guardrail_block(Recommendation(impact="no significant impact")) is None
+    assert guardrail_block(Recommendation(impact="not high impact")) is None
+    assert impact_level(Recommendation(impact="minor, could become high")) == "medium"
 
 
 def test_normalise_title_keeps_non_ascii_letters_apart():
