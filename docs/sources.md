@@ -138,8 +138,11 @@ mapping text onto it refuses the item):
 - `id` is a dotted path, or a list of them (`[labels.alertname, labels.instance]`). The event id becomes
   `<name>:<values>`. Set it whenever the endpoint has a real identity. Without it, an item's own `event_id` is
   used, else a hash of its summary, payload and link. Severity and timestamps stay out of that hash, so a severity
-  change is an escalation, not a new event. Two items that would share a derived id get ids from their whole
-  contents instead, with a warning in the log telling you to set `id`.
+  change is an escalation, not a new event. **Payload must be stable identity** (job name, instance, labels): a
+  counter, `age_hours`, or `last_seen` in payload changes the hash every poll, so the inbox sees a new event and
+  resolves the old one instead of a refresh. Prefer `id:` whenever payload can change between polls. Two items that
+  would share a derived id get ids from their whole contents instead, with a warning in the log telling you to set
+  `id`.
 
 **Cleared conditions.** With `resolve_missing: true` (the default), each successful poll is taken as the source's
 whole current state: its open events that the response no longer lists are resolved. A failed poll, or one where
