@@ -65,11 +65,17 @@ _LOW_IMPACT = r"low|minor|small|negligible|marginal"
 _NEGATED_IMPACT = re.compile(rf"\b(?:no|not|without|never)\s+(?:\w+\s+){{0,2}}(?:{_HIGH_IMPACT}|{_LOW_IMPACT})\b")
 
 
-def impact_level(rec: Recommendation) -> str:
-    """Coarse impact level from the free-text ``impact`` field (unknown or mixed → medium)."""
+def _impact_words(rec: Recommendation) -> tuple[bool, bool]:
+    """Whether the free-text ``impact`` names a high level, and a low one, outside a negation."""
     text = _NEGATED_IMPACT.sub(" ", rec.impact.lower())
     high = bool(re.search(rf"\b(?:{_HIGH_IMPACT})\b", text))
     low = bool(re.search(rf"\b(?:{_LOW_IMPACT})\b", text))
+    return high, low
+
+
+def impact_level(rec: Recommendation) -> str:
+    """Coarse impact level from the free-text ``impact`` field (unknown or mixed → medium)."""
+    high, low = _impact_words(rec)
     if high and not low:
         return "high"
     if low and not high:
@@ -78,10 +84,13 @@ def impact_level(rec: Recommendation) -> str:
 
 
 def guardrail_block(rec: Recommendation) -> str | None:
-    """Why ``rec`` may never be auto-approved, or None."""
+    """Why ``rec`` may never be auto-approved, or None.
+
+    Stricter than :func:`impact_level` on purpose: a mixed impact ("minor, could become high") reads as medium to a
+    rule's ``max_impact``, but any high word outside a negation blocks here, so an unclear impact goes to a person."""
     if rec.severity == Severity.CRITICAL:
         return "critical signal"
-    if impact_level(rec) == "high":
+    if _impact_words(rec)[0]:
         return "high impact"
     return None
 

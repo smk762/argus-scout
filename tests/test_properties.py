@@ -26,7 +26,7 @@ import pytest
 from hypothesis import assume, example, given
 from hypothesis import strategies as st
 
-from argus_scout.approvals import StandingApprovals, StandingRule, check_pattern, guardrail_block
+from argus_scout.approvals import StandingApprovals, StandingRule, check_pattern, guardrail_block, impact_level
 from argus_scout.config import WebhookSource
 from argus_scout.events import LINK_MAX, SPEECH_MAX, SUMMARY_MAX, StatusEvent, clean_link, clean_speech
 from argus_scout.inbox import ID_MAX, InvalidEvent, clip_summary, normalise, parse_envelope
@@ -498,9 +498,11 @@ impact_texts = st.builds(
         st.one_of(st.sampled_from(["low", "minor", "small", "medium", "some", ""]), st.text(max_size=12)), max_size=4
     ),
 )
+# A high word the guardrail must see: nothing before it negates it ("no", "not ... high" are read as not high).
+NEGATOR = re.compile(r"\b(?:no|not|without|never)\b")
 high_impact_texts = st.builds(
     lambda before, word, after: f"{before} {word} {after}",
-    impact_texts,
+    impact_texts.filter(lambda text: not NEGATOR.search(text.lower())),
     st.sampled_from(HIGH_WORDS).flatmap(lambda w: st.sampled_from([w, w.upper(), w.title()])),
     impact_texts,
 )
@@ -519,7 +521,8 @@ def recommendations(impact: st.SearchStrategy[str], severity: st.SearchStrategy[
     )
 
 
-# Guarded by construction: raised from a critical signal, or an impact that names a high level somewhere in it.
+# Guarded by construction: raised from a critical signal, or an impact that names a high level outside a negation,
+# whatever low words stand beside it.
 guarded = st.one_of(
     recommendations(st.one_of(impact_texts, high_impact_texts), st.just(Severity.CRITICAL)),
     recommendations(high_impact_texts, st.sampled_from(Severity)),
@@ -592,8 +595,9 @@ def test_no_standing_rule_approves_a_guarded_proposal(rec: Recommendation, rules
     with pytest.raises(ValueError):
         approvals.add_from(rec, "analyzer")
     # A rule that came through a loader never matches a high-impact proposal on its own either: a loader clamps
-    # ``max_impact`` to low or medium.
-    if any(word in re.findall(r"\w+", rec.impact.lower()) for word in HIGH_WORDS):
+    # ``max_impact`` to low or medium. A mixed impact reads as medium, so there a rule may match and only the
+    # guardrail above stops it.
+    if impact_level(rec) == "high":
         assert not any(rule.matches(rec, NOW) for rule in rules)
 
 
