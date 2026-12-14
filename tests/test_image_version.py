@@ -8,6 +8,7 @@ reports it before pushing, and the context leaves out nothing git tracks.
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 import shutil
 import subprocess
@@ -123,11 +124,58 @@ def _release_tag_script() -> str:
     "tag, final", [("v0.3.0", "true"), ("v10.20.30", "true"), ("v0.3.0-rc1", "false"), ("v0.3.0rc1", "false")]
 )
 def test_only_a_final_release_moves_latest(tmp_path, tag, final):
-    """A pre-release tag runs the same publish job: ``latest`` is enabled only when release-tag says final."""
+    """A pre-release tag runs the same publish job: ``latest`` is enabled only when this tag is still newest."""
     meta = next(s for s in _image_steps() if s.get("id") == "meta")
-    assert "type=raw,value=latest,enable=${{ needs.release-tag.outputs.final == 'true' }}" in meta["with"]["tags"]
+    assert "type=raw,value=latest,enable=${{ steps.newest.outputs.latest == 'true' }}" in meta["with"]["tags"]
     out = tmp_path / "out"
     env = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF_NAME": tag, "GITHUB_SHA": "abc", "GITHUB_OUTPUT": str(out)}
     subprocess.run(["bash", "-e", "-c", _release_tag_script()], env=env, check=True)
     outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
     assert outputs == {"tag": tag, "sha": "abc", "final": final}
+
+
+def _newest_script() -> str:
+    [step] = [s for s in _image_steps() if s.get("id") == "newest"]
+    return step["run"]
+
+
+def test_publish_image_serializes_and_rechecks_newest_before_latest(tmp_path, monkeypatch):
+    """A tag push and a cortex dispatch must not race on ``latest``; re-resolve before tagging it."""
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "release.yml").read_text())
+    job = workflow["jobs"]["publish-image"]
+    assert job["concurrency"] == {
+        "group": "publish-image-${{ github.repository }}",
+        "cancel-in-progress": False,
+    }
+    assert (
+        "steps.newest.outputs.latest == 'true'"
+        in next(s for s in job["steps"] if s.get("id") == "meta")["with"]["tags"]
+    )
+
+    # Stub ls-remote: v0.2.0 is what release-tag handed us; v0.3.0 is now tip.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "git").write_text(
+        "#!/bin/bash\n"
+        "echo 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/v0.2.0'\n"
+        "echo 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\trefs/tags/v0.3.0'\n"
+    )
+    (bin_dir / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ.get('PATH', '')}")
+
+    def run(*, event: str, tag: str, final: str) -> dict[str, str]:
+        out = tmp_path / f"out-{event}-{tag}"
+        env = {
+            **os.environ,
+            "GITHUB_EVENT_NAME": event,
+            "TAG": tag,
+            "FINAL": final,
+            "GITHUB_OUTPUT": str(out),
+        }
+        subprocess.run(["bash", "-e", "-c", _newest_script()], env=env, check=True)
+        return dict(line.split("=", 1) for line in out.read_text().splitlines())
+
+    assert run(event="push", tag="v0.3.0", final="true") == {"latest": "true", "skip": "false"}
+    assert run(event="push", tag="v0.2.0", final="true") == {"latest": "false", "skip": "false"}
+    assert run(event="repository_dispatch", tag="v0.2.0", final="true") == {"latest": "false", "skip": "true"}
+    assert run(event="push", tag="v0.3.0-rc1", final="false") == {"latest": "false", "skip": "false"}
