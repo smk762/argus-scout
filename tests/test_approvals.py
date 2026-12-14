@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from argus_scout.approvals import StandingApprovals, briefing_lines, impact_level
+from argus_scout.approvals import StandingApprovals, briefing_lines, impact_level, normalise_title
 from argus_scout.recommendations import Confidence, Recommendation, Status
 from argus_scout.severity import Severity
 
@@ -306,6 +306,14 @@ def test_impact_levels():
     assert impact_level(Recommendation(impact="High savings, ~20/mo")) == "high"
     assert impact_level(Recommendation(impact="minor")) == "low"
     assert impact_level(Recommendation(impact="3/month")) == "medium"
+
+
+def test_normalise_title_keeps_non_ascii_letters_apart():
+    assert normalise_title("Über alert") != normalise_title("ber alert")
+    assert normalise_title("Über alert") == "über alert"
+    assert normalise_title("シフト off-peak") != normalise_title("off-peak")
+    assert normalise_title("シフト") == "シフト"
+    assert normalise_title("!!!") == ""
 
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "argus_scout"

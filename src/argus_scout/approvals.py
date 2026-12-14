@@ -26,6 +26,7 @@ import math
 import re
 import re._constants as _sre  # re's own parser and opcodes, to vet a rule's regex (see check_pattern)
 import threading
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -49,7 +50,13 @@ _LEVELS = {"low": 0, "medium": 1, "high": 2}
 
 
 def normalise_title(title: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
+    """Case-fold and keep letters/digits in any script; punctuation collapses to spaces.
+
+    ASCII-only stripping made ``Über alert`` and ``ber alert`` the same key, and turned
+    CJK/Cyrillic titles into ``\"\"``. An all-punctuation title still normalises to ``\"\"``.
+    """
+    text = unicodedata.normalize("NFKC", title).casefold()
+    return " ".join("".join(ch if ch.isalnum() else " " for ch in text).split())
 
 
 def impact_level(rec: Recommendation) -> str:
