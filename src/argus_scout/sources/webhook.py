@@ -62,6 +62,8 @@ def _decode(body: bytes | str | Mapping[str, Any] | list[Any]) -> Any:
         raise InvalidEvent("body is not UTF-8") from exc
     except json.JSONDecodeError as exc:
         raise InvalidEvent(f"body is not JSON: {exc.msg} at line {exc.lineno} column {exc.colno}") from exc
+    except (ValueError, RecursionError) as exc:  # a number or a nesting depth beyond what ``json`` reads
+        raise InvalidEvent("body is not JSON this server can read: a number is too long or it nests too deep") from exc
 
 
 def parse_webhook(cfg: WebhookSource, body: bytes | str | Mapping[str, Any] | list[Any]) -> list[StatusEvent]:

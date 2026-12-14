@@ -183,14 +183,14 @@ def template_fields(template: str, allowed: Iterable[str]) -> list[str]:
             continue
         if not name:
             raise ValueError("positional placeholders ({}) are not allowed; name a label")
-        if not _NAME.match(name):
+        if not _NAME.fullmatch(name):
             raise ValueError(f"{{{name}}}: only plain names, no attribute or index access")
         if conversion is not None:
             raise ValueError(f"{{{name}!{conversion}}}: conversions are not allowed")
         if spec:
             if "{" in spec:
                 raise ValueError(f"{{{name}}}: nested placeholders are not allowed")
-            if name not in NUMERIC or not _SPEC.match(spec):
+            if name not in NUMERIC or not _SPEC.fullmatch(spec):
                 raise ValueError(f"{{{name}:{spec}}}: only a precision on value/threshold/peak, like :.1f or :.0%")
         if name not in allowed:
             raise ValueError(f"{{{name}}} is not a reserved name ({', '.join(sorted(RESERVED))}) or a listed label")
@@ -281,7 +281,7 @@ class RuleBase(_Strict):
     @field_validator("name")
     @classmethod
     def _name(cls, value: str) -> str:
-        if not _RULE_NAME.match(value):
+        if not _RULE_NAME.fullmatch(value):
             raise ValueError("letters, digits, '.', '_' and '-' only (up to 100), starting with a letter or digit")
         return value
 
@@ -326,7 +326,7 @@ class RuleBase(_Strict):
 
 def check_label_names(value: list[str]) -> list[str]:
     for name in value:
-        if not _NAME.match(name):
+        if not _NAME.fullmatch(name):
             raise ValueError(f"{name!r} is not a Prometheus label name")
     if len(set(value)) != len(value):
         raise ValueError("repeats a label")

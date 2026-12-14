@@ -130,16 +130,24 @@ def check_pattern(pattern: str) -> str:
     that backtracks catastrophically would stall scout. A variable repeat inside an unbounded repeat, or inside
     repeats bounded above :data:`_MAX_OUTER_REPEATS` (``(a+)+``, ``(\\w+\\s?)*``, ``(.*,)*``, ``(a+){1,30}``), is the
     usual cause, and is refused. Overlapping alternatives (``(a|a)*``) are not caught; patterns are capped in length
-    where they come in over HTTP."""
+    where they come in over HTTP.
+
+    A pattern ``re`` can parse but not compile (a look-behind of variable width), or refuses with something other
+    than ``re.error`` (a repeat count or a nesting depth beyond its limits), is a :class:`ValueError` too: a rule
+    is refused when it is loaded, never by raising on the first proposal it is matched against."""
     try:
         parsed = _sre_parse(pattern)
-    except re.error as exc:
+    except (re.error, OverflowError, RecursionError) as exc:
         raise ValueError(f"not a valid regular expression: {exc}") from None
     if _nested_repeat(parsed):
         raise ValueError(
             f"{pattern!r} repeats a repeat (like (a+)+), which can take exponential time; "
             "use a possessive (a++) or atomic group, or a simpler pattern"
         )
+    try:
+        re.compile(pattern, re.IGNORECASE)  # as StandingRule.matches runs it
+    except (re.error, OverflowError, RecursionError) as exc:
+        raise ValueError(f"not a valid regular expression: {exc}") from None
     return pattern
 
 
