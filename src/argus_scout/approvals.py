@@ -59,12 +59,20 @@ def normalise_title(title: str) -> str:
     return " ".join("".join(ch if ch.isalnum() else " " for ch in text).split())
 
 
+_HIGH_IMPACT = r"high|critical|major|significant|severe"
+_LOW_IMPACT = r"low|minor|small|negligible|marginal"
+# "no significant impact" / "not high" must not count as that keyword.
+_NEGATED_IMPACT = re.compile(rf"\b(?:no|not|without|never)\s+(?:\w+\s+){{0,2}}(?:{_HIGH_IMPACT}|{_LOW_IMPACT})\b")
+
+
 def impact_level(rec: Recommendation) -> str:
-    """Coarse impact level from the free-text ``impact`` field (unknown → medium)."""
-    text = rec.impact.lower()
-    if re.search(r"\b(high|critical|major|significant|severe)\b", text):
+    """Coarse impact level from the free-text ``impact`` field (unknown or mixed → medium)."""
+    text = _NEGATED_IMPACT.sub(" ", rec.impact.lower())
+    high = bool(re.search(rf"\b(?:{_HIGH_IMPACT})\b", text))
+    low = bool(re.search(rf"\b(?:{_LOW_IMPACT})\b", text))
+    if high and not low:
         return "high"
-    if re.search(r"\b(low|minor|small|negligible|marginal)\b", text):
+    if low and not high:
         return "low"
     return "medium"
 

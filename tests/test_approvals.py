@@ -306,6 +306,12 @@ def test_impact_levels():
     assert impact_level(Recommendation(impact="High savings, ~20/mo")) == "high"
     assert impact_level(Recommendation(impact="minor")) == "low"
     assert impact_level(Recommendation(impact="3/month")) == "medium"
+    # Negation and mixed wording must not flip the level the wrong way.
+    assert impact_level(Recommendation(impact="no significant impact")) == "medium"
+    assert impact_level(Recommendation(impact="not high impact")) == "medium"
+    assert impact_level(Recommendation(impact="not minor")) == "medium"
+    assert impact_level(Recommendation(impact="minor, could become high")) == "medium"
+    assert impact_level(Recommendation(impact="without major cost")) == "medium"
 
 
 def test_normalise_title_keeps_non_ascii_letters_apart():
