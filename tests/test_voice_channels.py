@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from argus_cortex.net import afetch
+from pydantic import ValidationError
 
 np = pytest.importorskip("numpy")
 
@@ -616,12 +617,12 @@ class FakeMask:
         return [r for r in self.requests if r.url.path == "/push"]
 
 
-def mask_channel(fake, *, environ=None, sleeps=None, **kw):
+def mask_channel(fake, *, environ=None, sleeps=None, url="http://mask:8000", **kw):
     async def sleep(seconds):
         if sleeps is not None:
             sleeps.append(seconds)
 
-    cfg = MaskConfig(kind="mask", name="face", url="http://mask:8000", face="holly", **kw)
+    cfg = MaskConfig(kind="mask", name="face", url=url, face="holly", **kw)
     return MaskChannel(cfg, environ=environ or {}, fetcher=fake.fetcher, sleep=sleep)
 
 
@@ -679,14 +680,23 @@ async def test_mask_ready_screen_gets_pcm_with_the_right_headers():
 
 async def test_mask_bearer_token_from_env_and_refusal_without_it():
     fake = FakeMask(mask_health(screens=READY))
-    await mask_channel(fake, token_env="SCOUT_MASK_TOKEN", environ={"SCOUT_MASK_TOKEN": "s3cret"}).play(
-        speech(), message()
-    )
+    # token_env requires https (or http to loopback); the helper's default URL is plain http to a LAN name.
+    await mask_channel(
+        fake, url="https://mask:8000", token_env="SCOUT_MASK_TOKEN", environ={"SCOUT_MASK_TOKEN": "s3cret"}
+    ).play(speech(), message())
     assert {r.headers["authorization"] for r in fake.requests} == {"Bearer s3cret"}
     unset = FakeMask(mask_health(screens=READY))
     with pytest.raises(ChannelError, match="SCOUT_MASK_TOKEN is not set"):
-        await mask_channel(unset, token_env="SCOUT_MASK_TOKEN").play(speech(), message())
+        await mask_channel(unset, url="https://mask:8000", token_env="SCOUT_MASK_TOKEN").play(speech(), message())
     assert unset.requests == []
+    with pytest.raises(ValidationError, match="token_env requires https"):
+        MaskConfig(kind="mask", name="face", url="http://mask:8000", face="holly", token_env="SCOUT_MASK_TOKEN")
+    assert (
+        MaskConfig(
+            kind="mask", name="face", url="http://127.0.0.1:8000", face="holly", token_env="SCOUT_MASK_TOKEN"
+        ).token_env
+        == "SCOUT_MASK_TOKEN"
+    )
 
 
 async def test_mask_push_refused_for_a_vanished_screen_is_skipped_and_errors_fail():
