@@ -31,6 +31,7 @@ from typing import Protocol
 from zoneinfo import ZoneInfo
 
 import structlog
+from argus_cortex import utc_now
 
 from argus_scout.budget import DailyBudget
 from argus_scout.channels.base import (
@@ -42,7 +43,7 @@ from argus_scout.channels.base import (
 )
 from argus_scout.channels.registry import BoundChannel
 from argus_scout.heartbeat import HeartbeatPolicy, PolicyFile, broadcast_gate, voice_gate
-from argus_scout.scheduler import Clock, utc_now
+from argus_scout.scheduler import Clock
 from argus_scout.severity import rank
 from argus_scout.store.base import Store
 
@@ -169,7 +170,8 @@ class Dispatcher:
         self.stats: Counter[tuple[str, str]] = Counter()
         """``(channel, status)`` -> count, since start."""
         self.syntheses = 0
-        self._inflight: set[tuple[str, str]] = set()
+        self._inflight: Counter[tuple[str, str]] = Counter()
+        """``(key, channel)`` -> deliveries sending it now; counted, since a forced delivery can overlap another."""
 
     @property
     def voice_channels(self) -> list[BoundChannel]:
@@ -266,15 +268,37 @@ class Dispatcher:
         if not message.speakable:  # meta.speakable=False (or nothing to say): no synthesis, text goes out alone
             report.voice_rule = "delivery.speakable=empty"
             return held(report.voice_rule)
-        allowed, rule = self.gates.voice(message, self.clock())
+        try:
+            allowed, rule = self.gates.voice(message, self.clock())
+        except Exception as exc:  # noqa: BLE001 — a broken gate holds voice back; it never stops text
+            log.exception("dispatch.voice_gate_failed", key=message.key)
+            allowed, rule = False, f"voice gate failed: {type(exc).__name__}"
         report.voice_rule = rule
         if not allowed:
             return held(rule)
-        if self.budget is not None and not (self.budget.available("speak") and self.budget.try_consume("tts")):
-            return held("budget: daily speech limit reached")
+        if isinstance(self.synthesiser, NullSynthesiser):  # nothing would be synthesised: charge no tts unit
+            return held("no speech synthesiser")
+        # The speak unit is reserved here, before any await, so concurrent deliveries can't all pass a check on
+        # the last one; it is given back below if nothing ends up spoken. The tts unit is spent on any attempt.
+        reserved: str | None = None  # the day the speak unit was charged to
+        if self.budget is not None:
+            try:
+                reserved = self.budget.reserve("speak")
+                within = reserved is not None and self.budget.try_consume("tts")
+            except Exception:  # noqa: BLE001 — a budget that can't answer holds voice back, never text
+                log.exception("dispatch.budget_failed", key=message.key)
+                self._refund_speak(reserved, message)
+                return held("budget: unavailable")
+            if not within:
+                self._refund_speak(reserved, message)
+                return held("budget: daily speech limit reached")
         try:
             audio = await self._synthesise(message)
+        except asyncio.CancelledError:  # a BaseException: nothing was spoken, so the speak unit goes back
+            self._refund_speak(reserved, message)
+            raise
         except Exception as exc:  # noqa: BLE001 — a synthesis failure fails voice, not text
+            self._refund_speak(reserved, message)
             error = "speech synthesis timed out" if isinstance(exc, TimeoutError) else f"speech synthesis failed: {exc}"
             permanent = bool(getattr(exc, "permanent", False))
             log.warning("dispatch.synthesis_failed", key=message.key, error=error, permanent=permanent)
@@ -287,14 +311,37 @@ class Dispatcher:
                 failures.append(failure)
             return failures
         if audio is None:
+            self._refund_speak(reserved, message)
             return held("no speech synthesiser")
         report.synthesised = True
-        results = list(
-            await asyncio.gather(*(self._run(b, message, lambda b=b: b.channel.play(audio, message)) for b in voice))  # type: ignore[attr-defined]
-        )
-        if self.budget is not None and any(r.status == "sent" for r in results):
-            self.budget.try_consume("speak")
+        plays = [
+            asyncio.ensure_future(
+                self._run(b, message, lambda b=b: b.channel.play(audio, message))  # type: ignore[attr-defined]
+            )
+            for b in voice
+        ]
+        try:
+            results = list(await asyncio.gather(*plays))
+        except BaseException:
+            # Cancelled mid-play: gather leaves a play that already finished alone, so the message may have been
+            # spoken. The unit goes back only if no play finished "sent".
+            if not any(
+                p.done() and not p.cancelled() and p.exception() is None and p.result().status == "sent" for p in plays
+            ):
+                self._refund_speak(reserved, message)
+            raise
+        if not any(r.status == "sent" for r in results):
+            self._refund_speak(reserved, message)
         return results
+
+    def _refund_speak(self, reserved: str | None, message: Delivery) -> None:
+        """Give back the speak unit :meth:`_speak` reserved (on day ``reserved``), when nothing was spoken."""
+        if reserved is None or self.budget is None:
+            return
+        try:
+            self.budget.refund("speak", reserved)
+        except Exception:  # noqa: BLE001 — a refund that fails overcounts; it never stops delivery
+            log.exception("dispatch.budget_failed", key=message.key)
 
     async def deliver(
         self, message: Delivery, *, force: bool = False, only: Iterable[str] | None = None
@@ -316,7 +363,7 @@ class Dispatcher:
                 continue
             (voice if bound.voice else text).append(bound)
         claimed = {(message.key, b.name) for b in text + voice}
-        self._inflight |= claimed
+        self._inflight.update(claimed)
         try:
             calls: list[Awaitable[DeliveryResult | list[DeliveryResult]]] = [
                 self._run(b, message, lambda b=b: b.channel.deliver(message)) for b in text
@@ -325,7 +372,10 @@ class Dispatcher:
                 calls.append(self._speak(voice, message, report))
             outcomes = await asyncio.gather(*calls)
         finally:
-            self._inflight -= claimed
+            self._inflight.subtract(claimed)
+            for claim in claimed:
+                if self._inflight[claim] <= 0:
+                    del self._inflight[claim]
         for outcome in outcomes:
             report.results.extend(outcome if isinstance(outcome, list) else [outcome])
         report.results.extend(skipped)

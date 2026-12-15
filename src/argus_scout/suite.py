@@ -31,6 +31,9 @@ A service is one ``(argus_peer, node or instance, container)``. Its :attr:`Servi
 :func:`suite_events` turns a reading into status events (down, degraded, a version change, version skew) with
 stable ids, so the inbox dedups them, the heartbeat policy gates them and the poll job resolves them when a later
 reading no longer has them. :func:`render_report` is the on-request summary. Both only describe: nothing here acts.
+
+Imports: :mod:`argus_scout.prometheus` for types only (it imports the sources package, which imports this
+module), and never :mod:`argus_scout.signals`.
 """
 
 from __future__ import annotations
@@ -373,15 +376,19 @@ def suite_events(status: SuiteStatus, cfg: SuiteStatusSource) -> list[StatusEven
         last = _last_version(service)
         if service.state == "down" and service.held:
             waited = _duration(cfg.down_for)
-            body = f"{service.detail.capitalize()} for at least {waited}." + (
+            body = f"{service.detail[:1].upper()}{service.detail[1:]} for at least {waited}." + (
                 f" Last version seen: {last}." if last else ""
             )
             add("down", service.key, sev.down, f"{name} is down", body, **about, state="down", version=last)
         elif service.state in ("degraded", "starting") and service.held:
             waited = _duration(cfg.degraded_for)
-            what = "is degraded" if service.state == "degraded" else "is still starting"
-            body = f"{service.detail}; it has not answered ok for {waited}." + (f" Version {last}." if last else "")
-            add("health", service.key, sev.degraded, f"{name} {what}", body, **about, state=service.state)
+            # One summary for the whole condition: a service moving between starting and degraded is the same news,
+            # so the event keeps its fingerprint (and its ack). Which of the two it is now goes in the body.
+            what = "degraded" if service.state == "degraded" else "still starting"
+            body = f"It is {what}: {service.detail}; it has not answered ok for {waited}." + (
+                f" Version {last}." if last else ""
+            )
+            add("health", service.key, sev.degraded, f"{name} is not healthy", body, **about, state=service.state)
         if service.versions and service.previous:
             old, new = ", ".join(service.previous), service.version
             add(
@@ -399,8 +406,9 @@ def suite_events(status: SuiteStatus, cfg: SuiteStatusSource) -> list[StatusEven
             "skew",
             (skew.peer,),
             sev.version_skew,
-            f"{skew.peer} runs different versions: {skew.text}",
-            "Two hosts run different versions of the same service.",
+            # The versions can change while the skew lasts (a third appears, a host upgrades): body, not summary.
+            f"{skew.peer} runs different versions",
+            f"Two hosts run different versions of the same service: {skew.text}.",
             peer=skew.peer,
             versions={version: list(hosts) for version, hosts in skew.versions},
         )

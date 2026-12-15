@@ -5,18 +5,25 @@
                └──→ retired (expired: the signal cleared, or it went stale unanswered)
 
 Scout only ever moves a recommendation as far as ``approved``. ``deployed``
-is a person recording that they carried it out; nothing in scout executes a
-recommendation. ``proposed → retired`` withdraws a proposal nobody acted on;
-retiring is terminal and does nothing, so it keeps the advisory-only rule.
+is a person recording that they carried it out (:meth:`Recommendation.mark_deployed`,
+called only by ``POST /api/recommendations/{id}/deployed``); nothing in scout executes a
+recommendation. Scout then only *watches* a deployed one (:mod:`argus_scout.verify`), which
+changes no status. ``proposed → retired`` withdraws a proposal nobody acted on; retiring is
+terminal and does nothing, so it keeps the advisory-only rule.
+
+Other modules read deployed rows through :data:`CARRIED_OUT` (a ``list_recommendations`` filter or a
+comparison), never by naming the status: ``tests/test_approvals.py`` walks the source and refuses any other use.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from enum import StrEnum
 from typing import Any, Literal
 from uuid import uuid4
+
+from argus_cortex import utc_now
 
 from argus_scout.events import parse_dt
 from argus_scout.severity import Severity
@@ -46,11 +53,12 @@ TRANSITIONS: dict[Status, frozenset[Status]] = {
     Status.RETIRED: frozenset(),
 }
 
+CARRIED_OUT = Status.DEPLOYED
+"""The status a person records when they carried a recommendation out. Other modules may only *read* by it (a
+``list_recommendations`` filter or a comparison); ``tests/test_approvals.py`` refuses anything else, and any other
+mention of the status, outside this module."""
+
 ApprovalSource = Literal["manual", "standing"]
-
-
-def _now() -> datetime:
-    return datetime.now(UTC)
 
 
 @dataclass
@@ -68,8 +76,8 @@ class Recommendation:
     evidence: list[str] = field(default_factory=list)
     # Highest severity of the signals behind this proposal.
     severity: Severity = Severity.INFO
-    created_at: datetime = field(default_factory=_now)
-    updated_at: datetime = field(default_factory=_now)
+    created_at: datetime = field(default_factory=utc_now)
+    updated_at: datetime = field(default_factory=utc_now)
     rejection_reason: str = ""
     # Approval audit trail: who approved it, and under which standing rule.
     approval_source: ApprovalSource | None = None
@@ -89,13 +97,15 @@ class Recommendation:
     # The most severe reading of the signal behind it while it has been open (see "Escalation wording" in
     # :mod:`argus_scout.signals`). None when not raised from a signal, or saved before scout kept it.
     peak: float | None = None
+    # When a person recorded that they carried it out (:meth:`mark_deployed`); None until then.
+    deployed_at: datetime | None = None
 
     def transition(self, new_status: Status, *, now: datetime | None = None) -> bool:
         """Move to ``new_status`` if the lifecycle allows it. Returns whether it moved."""
         if new_status not in TRANSITIONS[self.status]:
             return False
         self.status = new_status
-        self.updated_at = now or _now()
+        self.updated_at = now or utc_now()
         return True
 
     def approve(self, *, rule_id: str | None = None, now: datetime | None = None) -> bool:
@@ -105,6 +115,14 @@ class Recommendation:
         self.approval_source = "standing" if rule_id else "manual"
         self.approved_by_rule = rule_id
         self.approved_at = self.updated_at
+        return True
+
+    def mark_deployed(self, *, now: datetime | None = None) -> bool:
+        """A person recording that they carried an approved recommendation out. Scout never calls this: only the
+        ``deployed`` route does, for a person."""
+        if not self.transition(Status.DEPLOYED, now=now):
+            return False
+        self.deployed_at = self.updated_at
         return True
 
     def reject(self, reason: str = "", *, now: datetime | None = None) -> bool:
@@ -135,8 +153,8 @@ class Recommendation:
             analyzer=str(raw.get("analyzer") or ""),
             evidence=[str(e) for e in raw.get("evidence") or []],
             severity=Severity(raw.get("severity") or Severity.INFO),
-            created_at=parse_dt(raw.get("created_at")) or _now(),
-            updated_at=parse_dt(raw.get("updated_at")) or _now(),
+            created_at=parse_dt(raw.get("created_at")) or utc_now(),
+            updated_at=parse_dt(raw.get("updated_at")) or utc_now(),
             rejection_reason=str(raw.get("rejection_reason") or ""),
             approval_source=approval_source if approval_source in ("manual", "standing") else None,
             approved_by_rule=raw.get("approved_by_rule") or None,
@@ -147,6 +165,7 @@ class Recommendation:
             retired_reason=str(raw.get("retired_reason") or ""),
             revision=int(raw.get("revision") or 0),
             peak=_float_or_none(raw.get("peak")),
+            deployed_at=parse_dt(raw.get("deployed_at")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -173,6 +192,7 @@ class Recommendation:
             "retired_reason": self.retired_reason,
             "revision": self.revision,
             "peak": self.peak,
+            "deployed_at": self.deployed_at.isoformat() if self.deployed_at else None,
         }
 
 

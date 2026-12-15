@@ -56,10 +56,12 @@ def parse_rules(data: Any) -> RuleSet:
     if not isinstance(data, dict):
         result.file_error = "expected a mapping with a 'rules' list"
         return result
-    unknown = sorted(set(data) - {"rules"})
+    unknown = sorted(str(k) for k in data if k != "rules")  # YAML keys may be ints, dates or null: sort them as text
     if unknown:
-        result.errors.append(f"unknown top-level keys ignored: {', '.join(map(str, unknown))}")
-    raw_rules = data.get("rules") or []
+        result.errors.append(f"unknown top-level keys ignored: {', '.join(unknown)}")
+    raw_rules = data.get("rules")
+    if raw_rules is None:  # absent or ``rules:`` with nothing after it; ``{}``, ``0`` or ``false`` is an error
+        raw_rules = []
     if not isinstance(raw_rules, list):
         result.file_error = "'rules' must be a list"
         return result

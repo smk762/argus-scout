@@ -3,7 +3,8 @@
 `argus-scout serve` runs the scheduler and the HTTP API (install the `server` extra:
 `pip install "argus-scout[server]"`). Reaching the port is host access, so the defaults are closed: scout binds to
 `127.0.0.1:8400`, `server.read_only: true` refuses every write, and with no token set every write is refused too.
-Nothing on the API moves a recommendation past `approved`: there is no deploy route.
+Nothing on the API moves a recommendation past `approved` except a person recording that they carried one out
+(`deployed`); scout itself never deploys, executes or dispatches anything.
 
 ## Routes
 
@@ -13,12 +14,13 @@ Nothing on the API moves a recommendation past `approved`: there is no deploy ro
 | POST | `/api/events/{source}/{event_id}/ack` | server token | Body `{"by": "<NAME>"}`. 404 unknown event, 409 already acked. |
 | POST | `/api/recommendations/{id}/approve` | server token | Body `{"by": "<NAME>", "reason": "...", "revision": <N>}`. A manual approval, recorded in the audit trail. Proposed only, and only at the `revision` you viewed (see [Decisions](#decisions)). An optional `standing` also creates a runtime standing rule from it, in the same transaction (see [Standing rules](#standing-rules)). |
 | POST | `/api/recommendations/{id}/reject` | server token | The same body, without `standing`. The reason feeds rejection memory and the briefings. Proposed only. |
+| POST | `/api/recommendations/{id}/deployed` | server token | Body `{"by": "<NAME>", "note": "...", "revision": <N>}`. You carried an approved recommendation out; scout records it (approved only, at the `revision` you viewed) and then watches whether its signal cleared (see [After deploy](#after-deploy)). |
 | DELETE | `/api/approvals/rules/{rule_id}` | server token | Body `{"by": "<NAME>"}`. Deletes a **runtime** standing rule. 409 for a file rule (edit the approvals file), 404 unknown. |
 | POST | `/api/reports` | server token | Body `{"kind": "morning"\|"evening"\|"status", "deliver": true, "no_llm": false}`. Write a report now, store it and (unless `deliver: false`) send it to the channels. Returns the report plus `delivered` and `delivery`. 409 while a report of that kind is being written. See [On-request reports](#on-request-reports). |
 | POST | `/api/reports/{id}/deliver` | server token | Body `{"force": false, "channels": null}`. Send a stored report, as `argus-scout deliver`: a channel that already has it says `duplicate` unless `force`; `channels` names a subset. 404 unknown report, 409 no channels configured, 422 an unknown channel name. |
 | GET | `/api/events` | read auth | Open events, grouped by fingerprint |
 | GET | `/api/recommendations` | read auth | Recommendations, oldest first, each with its `revision`. `?status=proposed` (repeatable), `?limit=` (1-500, default 100). |
-| GET | `/api/recommendations/{id}` | read auth | One recommendation with its `revision` and transition history; `approved_by_rule` names the standing rule that approved it, if one did |
+| GET | `/api/recommendations/{id}` | read auth | One recommendation with its `revision` and transition history; `approved_by_rule` names the standing rule that approved it, if one did; `verification` is the watch after deploy, or null |
 | GET | `/api/approvals/rules` | read auth | Every standing rule: `origin` `file` (the approvals file) or `api` (created at runtime), `expires_at`, `expired`, and for a runtime rule `created_by` |
 | GET | `/api/reports` | read auth | Stored reports, newest first. `?kind=morning`, `?limit=` (1-200, default 20). |
 | GET | `/api/reports/{id}` | read auth | One report (`id` is an integer). 404 when there is none. |
@@ -95,7 +97,7 @@ rule from the recommendation being approved. Its fields are what
 |---|---|---|
 | `scope` | yes | `analyzer`: matching proposals from this analyzer until the rule is deleted (or until `until`, if given). `until`: the same, but `until` is required. A one-off is a plain approve: omit `standing`. |
 | `until` | for `scope: until` | When the rule expires: an ISO 8601 time with a UTC offset, in the future. |
-| `title_pattern` | no | A regex (case-insensitive, up to 200 characters) the title must contain. Without it the rule matches this recommendation's title exactly (after normalising case and punctuation). |
+| `title_pattern` | no | A regex (case-insensitive, up to 200 characters) the title must contain. One that repeats a repeat, like `(a+)+`, is refused (422): it can backtrack for exponential time. Without it the rule matches this recommendation's title exactly (after normalising case and punctuation). |
 | `max_impact` | no | `low` or `medium`; defaults to this recommendation's impact. `high` is never allowed. |
 
 The rule also takes the recommendation's analyzer and confidence (a proposal must be at least as confident), and
@@ -130,6 +132,32 @@ standing rule `<RULE_ID>`"). An expired rule matches nothing; `GET /api/approval
 created it (`created_by`, stored with the rule, so it survives restarts). Who deleted a runtime rule is logged
 (`standing_approval.rule_removed`, with `rule_id`, `by` and `created_by`): the store keeps no history of deleted
 rules. File rules can't be created or deleted over the API; they come from `files.approvals`.
+
+## After deploy
+
+When you have carried out an approved recommendation, record it:
+
+```bash
+curl -s -X POST localhost:8400/api/recommendations/<REC_ID>/deployed \
+  -H "Authorization: Bearer $SCOUT_API_TOKEN" -H "Content-Type: application/json" \
+  -d '{"by": "<NAME>", "note": "moved the backup to 23:00", "revision": <N>}'
+```
+
+Only an `approved` recommendation can be recorded deployed, at the `revision` you viewed (409 otherwise). Scout
+changes nothing else: it watches the recommendation's signal key for a window (the rule's `verify_for`, else 1h
+for notice, 6h for warning, 24h for critical, never shorter than the rule's `for`) and records one verdict:
+
+| Verdict | When |
+|---|---|
+| `verified` | The window passed with no hit, and the rule was answered for at least 75% of it |
+| `not_fixed` | The key hit again in the window (or never stopped); the reading is shown against the peak before the deploy |
+| `inconclusive` | The rule was unknown (or scout wasn't running) for more than 25% of the window, the rule left the signals file, or the recommendation wasn't raised from a signal |
+
+Time Prometheus couldn't answer never counts toward `verified`. A verdict changes no status: retiring a deployed
+recommendation stays yours. `not_fixed` raises nothing by itself; if the signal is still there, the rule raises a
+fresh proposal as it would for any hit. `GET /api/recommendations/{id}` shows the watch as `verification`, the next
+`morning` and `evening` briefings list new verdicts under "Checked after deploy", and `/metrics` counts them in
+`scout_verifications_total{verdict}`.
 
 ## Auth model
 
@@ -222,20 +250,25 @@ one of these:
   it by IP, `localhost`, or a name listed in `server.trusted_hosts`, so a DNS-rebinding page can't read it. Writes
   stay behind the token whatever `read_auth` says. Remember this opens every read route (`/api/*` GETs too) to
   whoever can reach the port, so don't do it on a network you don't control.
-- **A reverse proxy that adds the header.** Keep `read_auth: true`, keep scout on loopback, and put a proxy in front
-  that authenticates the person or device its own way (its login, client certificates, an allowlist) and adds
-  `Authorization: Bearer <TOKEN>` to requests it forwards to `/wall`. List the name the proxy forwards in
-  `server.trusted_hosts` if it passes `Host` through. Forward only `GET /wall` (and whatever else the kiosk needs),
-  not the write routes, so the proxy's users can't approve or ack with the token it holds. For example, with
-  nginx:
+- **A reverse proxy that holds no token.** Keep scout on loopback with `read_auth: false`, so only processes on
+  its host can reach it (which is host access already), and put a proxy on that host in front that authenticates
+  the person or device its own way (its login, client certificates, an allowlist) and forwards only `GET /wall`.
+  The proxy needs no credential, so there's no token in its config to leak. List the name the proxy forwards in
+  `server.trusted_hosts` if it passes `Host` through. For example, with nginx:
 
   ```nginx
   location = /wall {
       limit_except GET { deny all; }
       proxy_pass http://127.0.0.1:8400;
-      proxy_set_header Authorization "Bearer <TOKEN>";
   }
   ```
+
+  If `read_auth` has to stay on (other users share scout's host), the proxy must add
+  `Authorization: Bearer <TOKEN>` itself, and that is the **server token, which also authorizes every write**
+  (approve, reject, ack, deployed, rule delete, report creation): scout has no read-only token. Only the exact
+  `location = /wall` with `limit_except GET` keeps the proxy's users from writing, so never widen that block, and
+  keep the token out of any file more people can read than could already reach scout: in nginx, an `include`d file
+  readable only by root, not the main config. Never put the token in a kiosk's own config.
 
 ## `/api/policy/explain`
 

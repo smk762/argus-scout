@@ -22,10 +22,14 @@ SPEECH_MAX = 500
 
 def clean_speech(value: Any) -> str | None:
     """``speech`` fit to store and synthesise: control and format characters removed, whitespace collapsed to one
-    line, at most :data:`SPEECH_MAX` characters (cut at a word). ``None`` for nothing left."""
+    line, at most :data:`SPEECH_MAX` characters (cut at a word). ``None`` for nothing left.
+
+    Controls (newlines, tabs, NUL) become a space. Format characters (soft hyphens, bidi marks, zero-width spaces)
+    are dropped without one, so they don't split a word, except the zero-width joiner and non-joiner, which emoji
+    sequences and scripts such as Persian need (as :func:`argus_scout.channels.text.clean` does)."""
     if value is None:
         return None
-    text = "".join(" " if unicodedata.category(ch).startswith("C") else ch for ch in str(value))
+    text = _speech_chars(str(value))
     text = " ".join(text.split())
     if len(text) > SPEECH_MAX:
         cut = text[: SPEECH_MAX + 1]
@@ -33,16 +37,72 @@ def clean_speech(value: Any) -> str | None:
     return text or None
 
 
+def _speech_chars(text: str) -> str:
+    return "".join(_speech_one(ch) for ch in text)
+
+
+def _speech_one(ch: str) -> str:
+    if ch in "\u200c\u200d":
+        return ch
+    category = unicodedata.category(ch)
+    if category == "Cf":
+        return ""
+    return " " if category.startswith("C") else ch
+
+
+LINK_MAX = 2048
+LINK_SCHEMES = ("http://", "https://")
+
+
+def clean_link(value: Any) -> str | None:
+    """An event's ``link`` fit to store and pass on: text only, trimmed, at most :data:`LINK_MAX` characters,
+    and an ``http(s)`` URL. Anything else (a ``javascript:`` or ``data:`` URL, a number, a mapping) is dropped:
+    receivers may render the link as an anchor, and it is never worth refusing the event for."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or len(text) > LINK_MAX or not text.lower().startswith(LINK_SCHEMES):
+        return None
+    if any(unicodedata.category(ch).startswith("C") or ch.isspace() for ch in text):
+        return None
+    return text
+
+
 def parse_dt(value: Any) -> datetime | None:
-    """An aware datetime from ISO text, a Unix timestamp or a datetime (naive is read as UTC)."""
+    """An aware datetime from ISO text, a Unix timestamp or a datetime (naive is read as UTC); ``None`` for nothing.
+
+    A value that is there but unusable raises :class:`ValueError`, never ``None``: callers refuse it (the inbox, a
+    rule's ``expires_at``) rather than reading it as absent, which for an expiry would mean never. A NaN, infinite
+    or out-of-range timestamp raises the same ``ValueError`` as bad text, not ``OverflowError`` or ``OSError``, and so
+    does a bool (an ``int`` to Python, never a time)."""
     if value is None or value == "":
         return None
     if isinstance(value, datetime):
         return value if value.tzinfo else value.replace(tzinfo=UTC)
+    if isinstance(value, bool):  # an int subclass: True would read as one second past the epoch
+        raise ValueError(f"not a date or Unix timestamp: {value!r}")
     if isinstance(value, int | float):
-        return datetime.fromtimestamp(value, tz=UTC)
+        try:
+            return datetime.fromtimestamp(value, tz=UTC)
+        except (OverflowError, OSError, ValueError) as exc:
+            raise ValueError(f"not a usable Unix timestamp: {value!r}") from exc
     dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+TRUE_WORDS = frozenset({"true", "yes", "on", "1"})
+FALSE_WORDS = frozenset({"false", "no", "off", "0", ""})
+
+
+def flag(value: Any, default: bool) -> bool:
+    """A yes/no field read leniently: ``"false"``, ``"0"``, ``"no"`` and ``"off"`` are False, not truthy text.
+    ``None`` or unrecognised text is ``default``. (:func:`argus_scout.inbox.parse_envelope` is the strict one.)"""
+    if value is None:
+        return default
+    if isinstance(value, str):
+        word = value.strip().lower()
+        return True if word in TRUE_WORDS else False if word in FALSE_WORDS else default
+    return bool(value)
 
 
 @dataclass
@@ -87,12 +147,12 @@ class StatusEvent:
             generated_at=parse_dt(raw.get("generated_at")) or datetime.now(UTC),
             summary=summary[:SUMMARY_MAX],
             body_md=str(raw.get("body_md") or ""),
-            speakable=bool(raw.get("speakable", True)),
+            speakable=flag(raw.get("speakable"), True),
             speech=clean_speech(raw.get("speech")),
-            requires_ack=bool(raw.get("requires_ack", False)),
-            quiet_exempt=bool(raw.get("quiet_exempt", False)),
+            requires_ack=flag(raw.get("requires_ack"), False),
+            quiet_exempt=flag(raw.get("quiet_exempt"), False),
             expires_at=parse_dt(raw.get("expires_at")),
-            link=raw.get("link") or None,
+            link=clean_link(raw.get("link")),
             schema_version=int(raw.get("schema_version") or SCHEMA_VERSION),
             payload=payload if isinstance(payload, dict) else {},
         )

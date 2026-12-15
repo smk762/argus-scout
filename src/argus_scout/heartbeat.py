@@ -44,21 +44,31 @@ def _sev(value: Any, default: str) -> str:
 
 @dataclass(frozen=True)
 class Window:
-    """Local wall-clock window; may cross midnight. An empty start or end disables it."""
+    """Local wall-clock window, ``start`` inclusive and ``end`` exclusive; may cross midnight. An empty start or end
+    disables it. Equal bounds are refused: they could mean all day or never, so the file must say which (an empty
+    bound for never, ``00:00`` to ``23:59`` for nearly all day)."""
 
     start: str = ""
     end: str = ""
 
     def __post_init__(self) -> None:
         for value in (self.start, self.end):
-            if value:
-                time.fromisoformat(value)  # fail at load, not at the first tick
+            if value and time.fromisoformat(value).tzinfo is not None:  # fail at load, not at the first tick
+                raise ValueError(f"{value!r} has a UTC offset: a window is local wall-clock time")
+        if self.start and self.end and time.fromisoformat(self.start) == time.fromisoformat(self.end):
+            raise ValueError(
+                f"start and end are both {self.start!r}: a window can't tell all day from never; "
+                "leave a bound empty to disable it"
+            )
 
     @property
     def enabled(self) -> bool:
         return bool(self.start and self.end)
 
     def contains(self, now: datetime | None = None) -> bool:
+        """Whether ``now``'s own wall clock is in the window: pass it in the zone the window means (scout passes
+        ``now.astimezone(schedule.tz)``). It is not converted, so the window follows the configured zone, not the
+        host's. Unset: the host's local time."""
         if not self.enabled:
             return False
         now = now or datetime.now().astimezone()
@@ -105,7 +115,7 @@ class HeartbeatPolicy:
     path: str = ""
     file_loaded: bool = False
     file_error: str | None = None
-    # dotted key → "default" | "file"
+    # dotted key → "default" | "file"; a file's ``reannounce.<severity>`` and ``sources.<name>`` keys appear only when set
     origin: dict[str, str] = field(default_factory=lambda: dict.fromkeys(ORIGIN_KEYS, "default"))
 
     def source_rule(self, source: str) -> tuple[SourceRule, str]:
@@ -142,6 +152,17 @@ class HeartbeatPolicy:
         }
 
 
+def _int(value: Any, key: str) -> int | None:
+    """``value`` as a whole number, or ``None`` (logged) when it isn't one: a bad value keeps the base's."""
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        value = None  # int() would turn True into 1 and truncate 0.5 to 0: neither is the number written
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        log.warning("heartbeat.policy_bad_value", key=key, value=repr(value)[:80])
+        return None
+
+
 def apply_overrides(base: HeartbeatPolicy, data: dict[str, Any]) -> HeartbeatPolicy:
     """A copy of ``base`` with every key present in ``data`` applied."""
     policy = replace(
@@ -165,8 +186,10 @@ def apply_overrides(base: HeartbeatPolicy, data: dict[str, Any]) -> HeartbeatPol
         policy.report_min_severity = _sev(report["min_severity"], policy.report_min_severity)
         mark("report.min_severity")
     if "max_items" in report:
-        policy.report_max_items = max(0, int(report["max_items"]))
-        mark("report.max_items")
+        max_items = _int(report["max_items"], "report.max_items")
+        if max_items is not None:
+            policy.report_max_items = max(0, max_items)
+            mark("report.max_items")
     if "min_severity" in voice:
         policy.voice_min_severity = _sev(voice["min_severity"], policy.voice_min_severity)
         mark("voice.min_severity")
@@ -175,11 +198,14 @@ def apply_overrides(base: HeartbeatPolicy, data: dict[str, Any]) -> HeartbeatPol
         mark("voice.on_change_only")
     if "backoff_max_seconds" in voice:  # never implemented; failed voice is retried by the redelivery sweep
         log.warning("heartbeat.policy_key_ignored", key="voice.backoff_max_seconds", see="delivery.retry_interval")
+    # A bound the file leaves out keeps the base's; one set empty (or null) disables the window.
     if "start" in rest or "end" in rest:
-        policy.rest_hours = Window(str(rest.get("start") or ""), str(rest.get("end") or ""))
+        old = policy.rest_hours
+        policy.rest_hours = Window(str(rest.get("start", old.start) or ""), str(rest.get("end", old.end) or ""))
         mark("rest_hours")
     if "start" in quiet or "end" in quiet:
-        policy.quiet_hours = Window(str(quiet.get("start") or ""), str(quiet.get("end") or ""))
+        old = policy.quiet_hours
+        policy.quiet_hours = Window(str(quiet.get("start", old.start) or ""), str(quiet.get("end", old.end) or ""))
         mark("quiet_hours")
     if "min_severity" in quiet:
         policy.quiet_min_severity = _sev(quiet["min_severity"], policy.quiet_min_severity)
@@ -187,17 +213,39 @@ def apply_overrides(base: HeartbeatPolicy, data: dict[str, Any]) -> HeartbeatPol
 
     for sev, seconds in section("reannounce").items():
         name = _sev(sev, "")
-        if name and seconds and int(seconds) > 0:
-            policy.reannounce_after[name] = int(seconds)
+        after = _int(seconds, f"reannounce.{sev}") if name and seconds else None
+        if name and after is not None and after > 0:
+            policy.reannounce_after[name] = after
+            mark(f"reannounce.{name}")
 
-    for source, raw in section("sources").items():
-        raw = raw if isinstance(raw, dict) else {}
-        channel = str(raw.get("channel") or "voice").lower()
-        if channel not in CHANNELS:
-            log.warning("heartbeat.policy_bad_channel", source=source, channel=channel)
-            channel = "voice"
-        min_sev = _sev(raw.get("min_severity"), "") or None
-        policy.sources[str(source)] = SourceRule(channel=channel, min_severity=min_sev)  # type: ignore[arg-type]
+    # ``*`` first, so a source's bad min_severity below can fall back to the file's wildcard as well as the base's.
+    # Each entry starts from the rule that applied without it (the base's for this source, else ``*``, else the
+    # default) and changes only the keys it gives, as the windows above keep a bound the file leaves out.
+    for source, raw in sorted(section("sources").items(), key=lambda kv: str(kv[0]) != "*"):
+        if not isinstance(raw, dict):  # ``nas: true`` or ``nas: mask``: a typo, not "voice, unfiltered"
+            log.warning("heartbeat.policy_bad_value", key=f"sources.{source}", value=repr(raw)[:80])
+            continue
+        prev = policy.source_rule(str(source))[0]
+        channel = prev.channel
+        if "channel" in raw:
+            written_channel = str(raw["channel"] or "").lower()
+            if written_channel in CHANNELS:
+                channel = written_channel  # type: ignore[assignment]
+            else:
+                log.warning("heartbeat.policy_bad_channel", source=source, channel=written_channel)
+        min_sev = prev.min_severity
+        if "min_severity" in raw:
+            written = raw["min_severity"]
+            if written in (None, ""):
+                min_sev = None  # explicitly null: use report.min_severity
+            elif _sev(written, ""):
+                min_sev = _sev(written, "")
+            else:  # a typo keeps the threshold that applied without this entry, never quietly widens it
+                log.warning(
+                    "heartbeat.policy_bad_value", key=f"sources.{source}.min_severity", value=repr(written)[:80]
+                )
+        policy.sources[str(source)] = SourceRule(channel=channel, min_severity=min_sev)
+        mark(f"sources.{source}")
     return policy
 
 

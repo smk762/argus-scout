@@ -11,9 +11,12 @@
 # Fields:
 #   id              stable name shown in briefings and the audit trail
 #   scope           analyzer (until removed) | until (needs expires_at)
-#   analyzer        the analyzer that raised it, or "*"
+#   analyzer        the analyzer that raised it, or "*" for any. A rule must name
+#                   an analyzer or a pattern: one with none of them is refused
 #   title_pattern   regex, case-insensitive, searched in the title (optional)
-#   action_pattern  regex, case-insensitive, searched in the action (optional)
+#   action_pattern  regex, case-insensitive, searched in the action (optional).
+#                   A repeat inside an unbounded repeat, like (a+)+, is refused:
+#                   it can take exponential time on every proposal
 #   max_impact      low (default) | medium; high is always refused
 #   min_confidence  low | medium (default) | high
 #   expires_at      ISO time, needed for scope: until

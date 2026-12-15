@@ -280,6 +280,23 @@ def test_runtime_rule_store_keeps_file_rules_out(store, write_file):
         store.save_runtime_rule(approvals.rules()[0])
 
 
+def test_a_stored_rule_that_fails_the_checks_is_skipped_not_loaded(store):
+    """A row written around scout (no selector, or a pattern check_pattern refuses) never becomes a rule."""
+    good = StandingApprovals(store=store).add_from(proposal(), "analyzer")
+    assert good is not None
+    with store._tx() as conn:
+        for rule_id, data in [
+            ("api-blank", {"rule_id": "api-blank", "scope": "analyzer", "origin": "api"}),
+            ("api-slow", {"rule_id": "api-slow", "analyzer": "power", "title_pattern": "(a+)+$", "origin": "api"}),
+        ]:
+            conn.execute(
+                "INSERT INTO standing_rules (rule_id, created_at, expires_at, data) VALUES (?, ?, NULL, ?)",
+                (rule_id, T0.isoformat(), json.dumps(data)),
+            )
+    assert [r.rule_id for r in store.load_runtime_rules()] == [good.rule_id]
+    assert [r.rule_id for r in StandingApprovals(store=store).rules()] == [good.rule_id]
+
+
 def test_guardrail_refusal_stores_nothing(store):
     approvals = StandingApprovals(store=store)
     with pytest.raises(ValueError):
@@ -498,3 +515,28 @@ def test_a_rollback_sqlite_already_did_never_replaces_the_original_error(store):
         store._conn.execute("ROLLBACK")  # as SQLite does by itself on SQLITE_FULL or SQLITE_IOERR
         raise ValueError("the real error")
     assert store.consume_usage("2026-06-01", "llm", 10) == (True, 1)
+
+
+def test_a_failed_call_inside_a_transaction_leaves_nothing_even_if_the_caller_goes_on(store):
+    """Each store call inside transaction() is a savepoint: one that raises after writing undoes its own writes,
+    so a caller that catches the error and carries on commits only what succeeded."""
+    with store.transaction():
+        assert store.consume_usage("2026-06-01", "llm", 10) == (True, 1)
+        with pytest.raises(ValueError, match="half done"), store._tx():  # a store call that fails after a write
+            store.consume_usage("2026-06-01", "llm", 10)
+            raise ValueError("half done")
+        assert store.consume_usage("2026-06-01", "voice", 10) == (True, 1)
+    assert store.consume_usage("2026-06-01", "llm", 10) == (True, 2)  # the failed call's charge never landed
+    assert store.consume_usage("2026-06-01", "voice", 10) == (True, 2)
+
+
+def test_a_nested_savepoint_that_fails_undoes_only_its_own_writes(store):
+    """Savepoints share one name at every depth: ROLLBACK TO must reach the innermost, not an outer one."""
+    with store.transaction(), store._tx():  # the _tx() is depth 1: its writes survive
+        assert store.consume_usage("2026-06-01", "llm", 10) == (True, 1)
+        with pytest.raises(ValueError, match="inner"), store._tx():  # depth 2 fails after a write
+            store.consume_usage("2026-06-01", "voice", 10)
+            raise ValueError("inner")
+        assert store.consume_usage("2026-06-01", "llm", 10) == (True, 2)
+    assert store.consume_usage("2026-06-01", "llm", 10) == (True, 3)  # both depth-1 writes committed
+    assert store.consume_usage("2026-06-01", "voice", 10) == (True, 1)  # the depth-2 write never landed

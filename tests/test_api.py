@@ -243,9 +243,11 @@ def test_only_a_proposal_can_be_decided(client, store):
 
 
 def test_no_route_moves_a_recommendation_past_approved(client):
+    """One route past ``approved``: a person recording ``deployed``. None retires, executes or dispatches."""
     paths = {view.path for view in iter_routes(client.app)}
     assert "/api/recommendations/{rec_id}/approve" in paths
-    assert not [p for p in paths if any(word in p for word in ("deploy", "retire", "execute", "dispatch"))]
+    assert [p for p in paths if "deploy" in p] == ["/api/recommendations/{rec_id}/deployed"]
+    assert not [p for p in paths if any(word in p for word in ("retire", "execute", "dispatch"))]
 
 
 def test_decision_body_validation(client, store):

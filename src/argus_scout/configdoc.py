@@ -6,7 +6,8 @@ written under the field. So the reference can't drift from the schema: ``make do
 ``tests/test_configdoc.py`` fails when the committed copy differs from :func:`render`.
 
 Each section's example is validated against the model when the page is rendered, so a stale example fails the
-build too. Run ``python -m argus_scout.configdoc [OUT]`` (``make docs`` does) to write it.
+build too. Run ``python -m argus_scout.configdoc [OUT]`` (``make docs`` does) to write it. To improve a key's docs,
+edit its ``description=`` or docstring in :mod:`argus_scout.config`, never ``docs/config.md``.
 """
 
 from __future__ import annotations
@@ -99,6 +100,13 @@ _VALIDATED: dict[Any, str] = {
 _PLAIN = {str: "text", int: "integer", float: "number", bool: "boolean", Path: "path", Any: "any"}
 
 
+def _code(value: Any) -> str:
+    """``value`` as inline code fit for a table cell: ``|`` escaped (a table splits on it even inside code), and a
+    value with a backtick fenced with two and padded, as CommonMark reads it."""
+    text = str(value).replace("|", "\\|")
+    return f"`` {text} ``" if "`" in text else f"`{text}`"
+
+
 def _validated_name(metadata: list[Any]) -> str | None:
     for item in metadata:
         func = getattr(item, "func", None)
@@ -120,19 +128,19 @@ def type_name(tp: Any, links: dict[type, tuple[str, str]], metadata: list[Any] |
             # The sources/channels unions: built-in kinds plus plugins.
             kinds = [get_args(a)[0] if get_origin(a) is Annotated else a for a in members]
             if all(k in links for k in kinds):
-                return " or ".join(type_name(k, links) for k in kinds)
+                members = kinds
         text = " or ".join(type_name(a, links) for a in members)
         return f"{text} or null" if type(None) in args else text
     if origin is Literal:
-        return " \\| ".join(f"`{a}`" for a in args)
-    if origin is list:
-        return f"list of {type_name(args[0], links)}"
+        return " \\| ".join(_code(a) for a in args)
+    if origin is list:  # a bare ``typing.List`` has no args
+        return f"list of {type_name(args[0], links)}" if args else "list"
     if origin is dict:
-        return f"map of {type_name(args[0], links)} to {type_name(args[1], links)}"
+        return f"map of {type_name(args[0], links)} to {type_name(args[1], links)}" if len(args) == 2 else "map"
     if tp in links:
         return f"[{links[tp][0]}](#{links[tp][1]})"
     if isinstance(tp, type) and issubclass(tp, Enum):
-        return " \\| ".join(f"`{member.value}`" for member in tp)
+        return " \\| ".join(_code(member.value) for member in tp)
     return _PLAIN.get(tp, getattr(tp, "__name__", str(tp)))
 
 

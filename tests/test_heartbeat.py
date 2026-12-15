@@ -6,7 +6,15 @@ from pathlib import Path
 import pytest
 
 from argus_scout.events import StatusEvent, group_duplicates
-from argus_scout.heartbeat import HeartbeatPolicy, PolicyFile, Window, apply_overrides, explain, reannounce_due
+from argus_scout.heartbeat import (
+    HeartbeatPolicy,
+    PolicyFile,
+    SourceRule,
+    Window,
+    apply_overrides,
+    explain,
+    reannounce_due,
+)
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "heartbeat.yaml"
 NOW = datetime(2026, 11, 21, 12, 0, tzinfo=UTC)
@@ -149,3 +157,98 @@ def test_event_needs_source_and_summary():
         StatusEvent.from_dict({"summary": "x"})
     with pytest.raises(ValueError, match="summary"):
         StatusEvent.from_dict({"source": "x"})
+
+
+@pytest.mark.parametrize("value", ["22:00+02:00", "22:00Z"])
+def test_a_window_time_with_an_offset_is_refused_at_load(value, write_file):
+    with pytest.raises(ValueError, match="offset"):
+        Window(value, "07:00")
+    policy = PolicyFile(write_file("hb.yaml", f"quiet_hours:\n  start: '{value}'\n  end: '07:00'\n")).get()
+    assert not policy.file_loaded and policy.file_error
+
+
+@pytest.mark.parametrize(("start", "end"), [("22:00", "22:00"), ("07:00", "07:00:00"), ("00:00", "00:00")])
+def test_a_window_with_equal_bounds_is_refused_at_load(start, end, write_file):
+    """Equal bounds were enabled but matched nothing: neither the all-day nor the off window the writer meant."""
+    with pytest.raises(ValueError, match="all day from never"):
+        Window(start, end)
+    policy = PolicyFile(write_file("hb.yaml", f"rest_hours:\n  start: '{start}'\n  end: '{end}'\n")).get()
+    assert not policy.file_loaded and "all day from never" in policy.file_error
+    assert Window("22:00", "22:01").contains(datetime(2026, 1, 1, 22, 0))  # one minute apart still works
+
+
+def test_a_partial_window_override_keeps_the_other_bound():
+    base = HeartbeatPolicy(rest_hours=Window("01:00", "06:00"), quiet_hours=Window("22:00", "07:00"))
+    policy = apply_overrides(base, {"rest_hours": {"start": "02:00"}, "quiet_hours": {"end": "08:00"}})
+    assert (policy.rest_hours.start, policy.rest_hours.end) == ("02:00", "06:00")
+    assert (policy.quiet_hours.start, policy.quiet_hours.end) == ("22:00", "08:00")
+    assert not apply_overrides(base, {"rest_hours": {"end": None}}).rest_hours.enabled  # an explicit null disables
+
+
+def test_a_bad_number_keeps_the_base_value_and_the_other_overrides():
+    data = {
+        "report": {"max_items": "ten", "min_severity": "warning"},
+        "reannounce": {"warning": "soon", "critical": [1], "notice": 600},
+        "voice": {"on_change_only": False},
+    }
+    policy = apply_overrides(HeartbeatPolicy(), data)
+    assert policy.report_max_items == 4 and policy.report_min_severity == "warning"
+    assert policy.reannounce_after == {"notice": 600} and policy.voice_on_change_only is False
+
+
+@pytest.mark.parametrize("value", [0.5, 2.9, True])
+def test_a_fractional_or_boolean_number_keeps_the_base_value(value):
+    policy = apply_overrides(HeartbeatPolicy(), {"report": {"max_items": value}, "reannounce": {"warning": value}})
+    assert policy.report_max_items == 4 and policy.origin["report.max_items"] == "default"
+    assert policy.reannounce_after == {}
+
+
+def test_a_whole_float_is_a_whole_number():
+    policy = apply_overrides(HeartbeatPolicy(), {"report": {"max_items": 6.0}, "reannounce": {"warning": 3600.0}})
+    assert policy.report_max_items == 6 and policy.reannounce_after == {"warning": 3600}
+    # 6.0 == 6 in Python, so check the type too: a float left in would fail as a slice bound or in range().
+    assert type(policy.report_max_items) is int
+    assert all(type(v) is int for v in policy.reannounce_after.values())
+
+
+def test_reannounce_and_source_overrides_record_their_origin():
+    data = {"reannounce": {"warning": 3600}, "sources": {"energy": {"channel": "text"}}}
+    policy = apply_overrides(HeartbeatPolicy(), data)
+    assert policy.origin["reannounce.warning"] == "file"
+    assert policy.origin["sources.energy"] == "file"
+    assert policy.to_dict()["origin"]["sources.energy"] == "file"
+
+
+@pytest.mark.parametrize("typo", ["Hgh", "loud", 3])
+def test_a_bad_source_min_severity_keeps_the_threshold_that_applied_without_it(typo):
+    base = apply_overrides(HeartbeatPolicy(), {"sources": {"ci": {"min_severity": "critical"}}})
+    policy = apply_overrides(base, {"sources": {"ci": {"min_severity": typo}}})
+    assert policy.sources["ci"].min_severity == "critical"  # the base's, not report.min_severity
+    # The file's own wildcard counts too, whatever order the file lists it in.
+    wild = apply_overrides(
+        HeartbeatPolicy(), {"sources": {"ci": {"min_severity": typo}, "*": {"min_severity": "warning"}}}
+    )
+    assert wild.sources["ci"].min_severity == "warning"
+    decision = explain(event(source="ci", severity="notice"), wild, now=NOW, quiet=False)
+    assert not decision.report and decision.rule == "sources.ci.min_severity=warning"
+    # Absent or null still means "use report.min_severity".
+    assert apply_overrides(base, {"sources": {"ci": {"min_severity": None}}}).sources["ci"].min_severity is None
+
+
+def test_a_partial_source_entry_changes_only_the_keys_it_gives():
+    base = apply_overrides(HeartbeatPolicy(), {"sources": {"nas": {"channel": "text", "min_severity": "warning"}}})
+    tightened = apply_overrides(base, {"sources": {"nas": {"min_severity": "critical"}}})
+    assert tightened.sources["nas"] == SourceRule(channel="text", min_severity="critical")  # still never spoken
+    rerouted = apply_overrides(base, {"sources": {"nas": {"channel": "briefing"}}})
+    assert rerouted.sources["nas"] == SourceRule(channel="briefing", min_severity="warning")
+    # A new source inherits the file's wildcard, and a bad channel keeps the one it had.
+    wild = apply_overrides(HeartbeatPolicy(), {"sources": {"ci": {"min_severity": "notice"}, "*": {"channel": "text"}}})
+    assert wild.sources["ci"] == SourceRule(channel="text", min_severity="notice")
+    assert apply_overrides(base, {"sources": {"nas": {"channel": "pigeon"}}}).sources["nas"].channel == "text"
+
+
+@pytest.mark.parametrize("entry", [True, "mask", 3, None, ["voice"]])
+def test_a_source_entry_that_is_not_a_mapping_is_skipped(entry):
+    base = apply_overrides(HeartbeatPolicy(), {"sources": {"nas": {"channel": "text", "min_severity": "warning"}}})
+    policy = apply_overrides(base, {"sources": {"nas": entry, "new": entry}})
+    assert policy.sources["nas"] == base.sources["nas"] and "new" not in policy.sources

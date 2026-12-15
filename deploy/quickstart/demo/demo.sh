@@ -102,6 +102,8 @@ ensure_env() {
 
 cmd_up() {
   ensure_env
+  # The simulator runs unprivileged (SIMULATOR_USER, nobody by default) and writes the tariff here, its only mount.
+  chmod 1777 "$HERE/config/house"
   if ! grep -q '^ANTHROPIC_API_KEY=.' "$ENV_FILE"; then
     note "no ANTHROPIC_API_KEY in demo/config/.env: every report will come from the template"
   fi
@@ -178,7 +180,7 @@ cmd_reset() {
 
 cmd_down() {
   dc down -v
-  rm -f "$VOICE_MARK" "$HERE"/config/scout.db* "$HERE"/config/scout-reports.log* "$HERE"/config/tariff.yaml
+  rm -f "$VOICE_MARK" "$HERE"/config/scout.db* "$HERE"/config/scout-reports.log* "$HERE"/config/house/tariff.yaml
 }
 
 case "${1:-}" in

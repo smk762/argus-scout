@@ -70,7 +70,7 @@ from typing import Any, Literal
 from urllib.parse import quote, urlsplit
 
 import structlog
-from argus_cortex.net import CheckedUrl, Reply, UrlRefused, afetch, check_url
+from argus_cortex.net import CheckedUrl, Reply, UrlRefused, afetch, check_url, plaintext_credential_host
 from pydantic import Field, model_validator
 
 import argus_scout
@@ -111,7 +111,7 @@ class MaskConfig(ChannelSettings):
 
     kind: Literal["mask"]
     url: HttpUrl
-    """The argus-mask server. Only that host and port are contacted, with no redirects. Left out, it is the
+    """The argus-mask server. Only that scheme, host and port are contacted, with no redirects. Left out, it is the
     suite-wide ``ARGUS_MASK_URL`` (the environment, then the suite settings file; ``argus_cortex.peers``)."""
     face: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
     """A face id or alias the server serves."""
@@ -122,7 +122,8 @@ class MaskConfig(ChannelSettings):
     seed: int = Field(default=0, ge=0, le=2**31 - 1)
     """The idle layer's seed."""
     token_env: EnvName | None = None
-    """Env var holding a bearer token, for a proxy in front of mask. Unset: no Authorization header."""
+    """Env var holding a bearer token, for a proxy in front of mask. Requires ``https`` (or ``http`` to loopback);
+    unset: no Authorization header."""
     timeout: float = Field(default=120.0, gt=0, le=600)
     """Seconds the whole delivery may take: mask answers a push when the speech ends."""
     transport: Literal["http", "websocket"] = "http"
@@ -142,6 +143,13 @@ class MaskConfig(ChannelSettings):
     @classmethod
     def _suite_url(cls, data: Any) -> Any:
         return fill_peer_url(data, "mask")
+
+    @model_validator(mode="after")
+    def _token_needs_tls_or_loopback(self) -> MaskConfig:
+        # A bearer token on plain http to a non-loopback host crosses the network in cleartext.
+        if self.token_env and (where := plaintext_credential_host(self.url)):
+            raise ValueError(f"token_env requires https (or http to loopback); {where} is plain http")
+        return self
 
 
 CLONED_REFUSAL = (

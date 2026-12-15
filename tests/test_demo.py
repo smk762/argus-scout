@@ -3,9 +3,13 @@ and the dashboard query, a dashboard that asks only for metrics that exist, and 
 
 from __future__ import annotations
 
+import fnmatch
 import importlib.util
 import json
+import os
 import re
+import shutil
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -67,7 +71,7 @@ def config_dir(tmp_path, simulator):
     """The demo's config directory as it is at runtime: with the tariff the simulator writes."""
     for path in CONFIG.glob("*.yaml"):
         (tmp_path / path.name).write_text(path.read_text())
-    simulator.write_tariff(tmp_path / "tariff.yaml")
+    simulator.write_tariff(tmp_path / "house" / "tariff.yaml")
     return tmp_path
 
 
@@ -97,6 +101,48 @@ def test_voice_config_is_the_demo_config_plus_speech(monkeypatch):
     )
 
 
+def gitignore_matches(text: str, name: str) -> bool:
+    """Whether a .gitignore's ``text`` ignores ``name`` (a file beside it): its patterns line by line, comments and
+    blank lines skipped, a later ``!pattern`` re-including. Enough of gitignore for a file at its own level."""
+    ignored = False
+    for line in text.splitlines():
+        pattern = line.strip()
+        if not pattern or pattern.startswith("#"):
+            continue
+        negate = pattern.startswith("!")
+        pattern = pattern.removeprefix("!").removeprefix("/").removeprefix("**/")
+        if not pattern.endswith("/") and fnmatch.fnmatchcase(name, pattern):
+            ignored = not negate
+    return ignored
+
+
+def gitignored(directory: Path, name: str) -> bool:
+    """``name`` beside ``directory``'s .gitignore is ignored, by its patterns and, in a git checkout, by git."""
+    if not gitignore_matches((directory / ".gitignore").read_text(), name):
+        return False
+    if shutil.which("git") and (ROOT / ".git").exists():
+        check = subprocess.run(["git", "check-ignore", "-q", str(directory / name)], cwd=ROOT, check=False)
+        return check.returncode == 0
+    return True
+
+
+@pytest.mark.parametrize(
+    ("text", "ignored"),
+    [
+        (".env\n", True),
+        ("/.env\n", True),
+        ("*.env\n", True),
+        ("**/.env\n", True),
+        ("# .env is local only\nscout.db\n", False),  # a comment ignores nothing
+        ("scout.db .env\n", False),  # one pattern per line: this names a file called "scout.db .env"
+        (".env\n!.env\n", False),  # re-included
+        (".env/\n", False),  # a directory pattern, not the file
+    ],
+)
+def test_the_gitignore_check_reads_patterns_not_tokens(text, ignored):
+    assert gitignore_matches(text, ".env") is ignored
+
+
 def test_demo_runs_no_local_model_or_voice_and_never_shadows_the_key():
     """Claude over the API, echo and mask by URL: the overlays start no model or speech container. The API key lives
     in the gitignored .env beside the config; compose must not pass it through, because an unset shell variable
@@ -104,17 +150,80 @@ def test_demo_runs_no_local_model_or_voice_and_never_shadows_the_key():
     demo, voice = compose_file("compose.demo.yaml")["services"], compose_file("compose.voice.yaml")["services"]
     assert demo["ollama"]["profiles"] == ["ollama"] and demo["ollama-pull"]["profiles"] == ["ollama"]
     assert set(voice) == {"scout", "first-brief"}, "voice uses the operator's echo and mask by URL"
-    for name in ("scout", "first-brief"):
-        assert "ANTHROPIC_API_KEY" not in str(demo[name].get("environment", {}))
-        assert "ANTHROPIC_API_KEY" not in str(voice[name].get("environment", {}))
-    assert ".env" in (CONFIG / ".gitignore").read_text().split()
+    # The whole service, not only ``environment``: ``env_file``, ``secrets``, ``command``, ``entrypoint`` or an
+    # anchor merged in could carry it too. Every service, and no ``$ANTHROPIC_API_KEY`` interpolation anywhere.
+    for file, services in (("compose.demo.yaml", demo), ("compose.voice.yaml", voice)):
+        for name, service in services.items():
+            assert "ANTHROPIC_API_KEY" not in str(service), f"{file}: {name} passes ANTHROPIC_API_KEY through"
+        assert not re.search(r"\$\{?ANTHROPIC_API_KEY", (QUICKSTART / file).read_text()), file
+    assert gitignored(CONFIG, ".env"), "the demo's .env (the API key, the token) must be gitignored"
     assert "ollama" not in demo["scout"]["depends_on"]
-    assert "ANTHROPIC_API_KEY" not in (DEMO / "demo.sh").read_text().split("ensure_env() {")[1].split("}")[0], (
-        "demo.sh never writes the key"
-    )
+    assert "ANTHROPIC_API_KEY" not in shell_function(DEMO / "demo.sh", "ensure_env"), "demo.sh never writes the key"
 
 
-def test_demo_config_is_loopback_writes_behind_a_token():
+def shell_function(path: Path, name: str) -> str:
+    """The body of shell function ``name``: up to the ``}`` that starts a line, not the first ``}`` (``${VAR}``)."""
+    match = re.search(rf"^{re.escape(name)}\(\) \{{\n(.*?)^\}}", path.read_text(), re.S | re.M)
+    assert match, f"no {name}() in {path.name}"
+    return match.group(1)
+
+
+def live_shell_statements(body: str) -> list[str]:
+    """Executable statements in a shell function body: comments and blank lines dropped."""
+    out = []
+    for line in body.splitlines():
+        code = line.split("#", 1)[0].rstrip()
+        if code.strip():
+            out.append(code.strip())
+    return out
+
+
+def test_shell_function_reads_past_a_parameter_expansion(tmp_path):
+    script = tmp_path / "s.sh"
+    script.write_text('f() {\n  echo "${HOME:-x}"\n  echo KEY >>"${ENV_FILE}"\n}\n\ng() {\n  :\n}\n')
+    # The whole body of f, up to its own closing brace: not cut at "${ENV_FILE}", and nothing of g.
+    assert shell_function(script, "f") == '  echo "${HOME:-x}"\n  echo KEY >>"${ENV_FILE}"\n'
+    assert shell_function(script, "g") == "  :\n"
+
+
+def test_live_shell_statements_ignore_commented_chmod():
+    body = '  # chmod 1777 "$HERE/config/house"\n  true\n'
+    assert live_shell_statements(body) == ["true"]
+    assert 'chmod 1777 "$HERE/config/house"' not in live_shell_statements(body)
+
+
+def test_the_simulator_sees_only_its_tariff_directory_and_runs_unprivileged(tmp_path):
+    """The simulator serves an unauthenticated control endpoint: it must never see demo/config, where .env holds the
+    API key and token and scout reloads its config, nor run as root."""
+    service = compose_file("compose.demo.yaml")["services"]["simulator"]
+    sources = [volume.split(":")[0] for volume in service["volumes"]]
+    assert sorted(sources) == ["./demo/config/house", "./demo/simulator"]
+    assert service["user"] == "${SIMULATOR_USER:-65534:65534}"
+    tariff = service["command"][service["command"].index("--tariff") + 1]
+    house = next(v.split(":")[1] for v in service["volumes"] if v.startswith("./demo/config/house:"))
+    assert Path(tariff).parent == Path(house)
+    for name in ("scout.yaml", "scout.voice.yaml"):  # scout reads what the simulator writes, through /config
+        assert yaml.safe_load((CONFIG / name).read_text())["files"]["tariff"] == "house/tariff.yaml"
+    assert (CONFIG / "house" / ".gitignore").is_file(), "the mount must exist in a checkout, or compose makes it root's"
+    # Live statement in cmd_up (not a comment), and that statement actually sets sticky+world-writable.
+    chmod_line = 'chmod 1777 "$HERE/config/house"'
+    assert chmod_line in live_shell_statements(shell_function(DEMO / "demo.sh", "cmd_up"))
+    target = tmp_path / "config" / "house"
+    target.mkdir(parents=True)
+    subprocess.run(["bash", "-c", chmod_line], env={**os.environ, "HERE": str(tmp_path)}, check=True)
+    assert target.stat().st_mode & 0o7777 == 0o1777
+
+
+def test_grafana_takes_no_login_so_its_default_admin_opens_nothing():
+    env = compose_file("compose.demo.yaml")["services"]["grafana"]["environment"]
+    assert env["GF_AUTH_ANONYMOUS_ORG_ROLE"] == "Viewer"
+    assert env["GF_AUTH_DISABLE_LOGIN_FORM"] == "true" and env["GF_AUTH_BASIC_ENABLED"] == "false"
+
+
+def test_demo_is_published_on_loopback_only_and_writes_need_a_token():
+    """Inside its container scout must listen on all interfaces (``server.host: 0.0.0.0``) for the published port
+    to reach it, so what keeps it to this machine is compose publishing that port on 127.0.0.1. Writes are on, so
+    they need the token (the guards that enforce it are tested in tests/test_api_guards.py)."""
     config = load_config(CONFIG / "scout.yaml", load_env=False)
     assert config.server.token_env == "SCOUT_API_TOKEN" and not config.server.read_only
     compose = yaml.safe_load((QUICKSTART / "compose.yaml").read_text())
@@ -122,7 +231,11 @@ def test_demo_config_is_loopback_writes_behind_a_token():
     for name in ("compose.demo.yaml", "compose.voice.yaml"):
         for service in compose_file(name)["services"].values():
             for port in service.get("ports", []):
-                assert ":-127.0.0.1:" in port, f"{name}: {port} must default to loopback"
+                text = str(port)
+                # Hard-coded loopback, or ``${VAR:-127.0.0.1:...}``; never a bare or non-loopback publish.
+                assert text.startswith("127.0.0.1:") or ":-127.0.0.1:" in text, (
+                    f"{name}: {port} must publish on loopback only"
+                )
 
 
 @pytest.mark.parametrize("hour,minute", [(12, 0), (0, 10), (23, 40)])
@@ -222,7 +335,29 @@ def test_demo_approvals_meet_a_guardrail():
     analyzers = {r["analyzer"] for r in approvals}
     rules = {r.name: r for r in load_signal_rules(CONFIG / "signals.yaml").rules}
     assert analyzers <= set(rules)
+    assert "gpu-hot" in analyzers, "scenario 3 needs a standing rule for gpu-hot"
     assert any(step.severity.value == "critical" for step in rules["gpu-hot"].escalate)
+
+    # The guardrail itself, with the demo's own rules: warning is approved, critical goes back to a person.
+    from argus_scout.approvals import StandingApprovals
+    from argus_scout.recommendations import Recommendation, Status
+    from argus_scout.severity import Severity
+
+    standing = StandingApprovals(CONFIG / "approvals.yaml")
+
+    def gpu_hot(severity: Severity) -> Recommendation:
+        return Recommendation(
+            title="GPU 0 on morpheus is hot",
+            action="Check the fans.",
+            impact="low",
+            analyzer="gpu-hot",
+            severity=severity,
+            status=Status.PROPOSED,
+        )
+
+    warning, critical = gpu_hot(Severity.WARNING), gpu_hot(Severity.CRITICAL)
+    assert standing.apply(warning) is not None and warning.status is Status.APPROVED
+    assert standing.apply(critical) is None and critical.status is Status.PROPOSED
 
 
 def test_images_are_pinned():
@@ -234,7 +369,66 @@ def test_images_are_pinned():
                 )
 
 
+_API_CALL = re.compile(r"""\bapi\s+(GET|POST|PUT|PATCH|DELETE)\s+["']?([^\s"']+)""")
+_SCOUT_URL = re.compile(r"""\$\{?SCOUT\}?(/[^\s"'|)]*)""")
+
+
+def _template(path: str) -> str:
+    """A path with its query cut and every parameter (``$id``, ``${id}``, ``{report_id:int}``) as ``{}``."""
+    path = path.split("?")[0]
+    return "/".join("{}" if part.startswith(("$", "{")) else part for part in path.split("/"))
+
+
+def script_calls(script: str) -> set[tuple[str, str]]:
+    """What a demo script asks scout for: ``api METHOD PATH`` calls, and any other ``$SCOUT/...`` URL as a GET."""
+    calls = {(method, _template(path)) for method, path in _API_CALL.findall(script)}
+    without_api = _API_CALL.sub("", script)
+    return calls | {("GET", _template(path)) for path in _SCOUT_URL.findall(without_api)}
+
+
+def served_routes() -> set[tuple[str, str]]:
+    from argus_scout.server.app import create_app
+    from argus_scout.server.guards import iter_routes
+
+    config = load_config(CONFIG / "scout.yaml", load_env=False)
+    app = create_app(config, run_scheduler=False)
+    return {(method, _template(view.path)) for view in iter_routes(app) for method in view.methods}
+
+
 def test_demo_script_uses_routes_that_exist():
-    script = (DEMO / "demo.sh").read_text()
-    for route in ("/api/recommendations", "/api/reports", "/approve"):
-        assert route in script
+    calls = script_calls((DEMO / "demo.sh").read_text())
+    assert {("POST", "/api/recommendations/{}/approve"), ("POST", "/api/reports")} <= calls  # the flows it drives
+    assert calls - served_routes() == set()
+
+
+def test_the_demo_route_check_bites():
+    calls = script_calls('api POST "/api/recommendations/$id/approvee"\ncurl -fsS "$SCOUT/nope?x=1"\n')
+    assert calls == {("POST", "/api/recommendations/{}/approvee"), ("GET", "/nope")}
+    assert calls - served_routes() == calls
+
+
+def test_the_simulator_answers_a_malformed_request_line(simulator):
+    import socket
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), simulator.handler_for(simulator.House(None)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with socket.create_connection(server.server_address, timeout=5) as conn:
+            conn.sendall(b"NOT A VALID REQUEST LINE\r\n\r\n")  # four words: refused before ``path`` is set
+            reply = conn.recv(1024)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert b"400" in reply  # an error response (HTTP/0.9-style on some Pythons), not a dropped connection
+
+
+def test_the_simulator_listens_on_loopback_unless_compose_asks_and_publishes_on_loopback(simulator):
+    """POST /scenario/ has no auth, so the script defaults to loopback; compose opens it to the compose network
+    (Prometheus scrapes it there) and publishes it on the host's loopback only (no SIMULATOR_PUBLISH override)."""
+    assert simulator.parse_args([]).host == "127.0.0.1"
+    service = compose_file("compose.demo.yaml")["services"]["simulator"]
+    command = service["command"]
+    assert simulator.parse_args(command[2:]).host == "0.0.0.0"
+    assert service["ports"] == ["127.0.0.1:9101:9101"]

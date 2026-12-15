@@ -16,6 +16,9 @@ something about the ones that cross it" is a rule, not code. ::
         labels_key: [instance, mountpoint]
         rejection_ttl: 30d              # optional: a rejection is forgotten after this long
         expires_after: 7d               # optional: an unanswered proposal goes stale after this long
+        clear_after: 2h                 # optional: answered and clear this long before a proposal retires
+        cooldown: 12h                   # optional: after it retires as cleared, no new proposal for this long
+        verify_for: 6h                  # optional: after a person records it deployed, watch this long
         recommendation:
           title: "{mountpoint} on {instance} is {value:.0f}% full"
           action: Free space on {mountpoint} or grow the volume.
@@ -31,6 +34,15 @@ cycle for ``for``; then it is a :class:`SignalHit`. Pending start times are kept
 **Unknown is not all clear.** If Prometheus can't answer a rule's query, the rule is *unknown* for that
 cycle: its pending state is kept as it was, it yields no hits, and :class:`Evaluation` records it, so the
 engine knows not to treat its silence as the condition clearing.
+
+**Clearing and cooldown.** A proposal whose instance stops hitting retires as cleared once its rule has been
+answered without it for ``clear_after`` (the engine's ``clear_grace``, 1h, when unset). The clock runs from the
+later of the last hit and the last cycle the rule was unknown, so an outage restarts it: scout can't tell what
+happened while Prometheus was silent. After a proposal retires as cleared, ``cooldown`` holds back a new one for
+the same instance (the hits are counted as *cooling*), unless the new hit's severity is above the retired one's.
+Together they keep a signal hovering at its threshold to one proposal per cooldown, not one per crossing.
+:class:`SignalState` keeps when each rule was last unknown, and the cooldown is read from the retired
+recommendation, so a restart resets neither.
 
 **Templates.** The recommendation text is rendered by :func:`render`, a small ``str.format``-alike that
 never calls ``format_map`` on caller data: placeholders must be plain names from an allowlist (the
@@ -124,12 +136,18 @@ def parse_duration(value: Any) -> timedelta:
     if isinstance(value, int | float):
         if not math.isfinite(value) or value < 0:
             raise ValueError(f"{value!r} is not a duration")
-        return timedelta(seconds=value)
+        try:
+            return timedelta(seconds=value)
+        except OverflowError:
+            raise ValueError(f"{value!r} is out of range for a duration") from None
     text = str(value).strip()
     match = _DURATION.match(text)
     if not text or not match:
         raise ValueError(f"{value!r} is not a duration (like 30s, 15m, 1h30m, 7d)")
-    return timedelta(**{unit: int(n) for unit, n in zip(_UNITS, match.groups(), strict=True) if n})
+    try:
+        return timedelta(**{unit: int(n) for unit, n in zip(_UNITS, match.groups(), strict=True) if n})
+    except OverflowError:
+        raise ValueError(f"{value!r} is out of range for a duration") from None
 
 
 def format_duration(value: timedelta) -> str:
@@ -165,14 +183,14 @@ def template_fields(template: str, allowed: Iterable[str]) -> list[str]:
             continue
         if not name:
             raise ValueError("positional placeholders ({}) are not allowed; name a label")
-        if not _NAME.match(name):
+        if not _NAME.fullmatch(name):
             raise ValueError(f"{{{name}}}: only plain names, no attribute or index access")
         if conversion is not None:
             raise ValueError(f"{{{name}!{conversion}}}: conversions are not allowed")
         if spec:
             if "{" in spec:
                 raise ValueError(f"{{{name}}}: nested placeholders are not allowed")
-            if name not in NUMERIC or not _SPEC.match(spec):
+            if name not in NUMERIC or not _SPEC.fullmatch(spec):
                 raise ValueError(f"{{{name}:{spec}}}: only a precision on value/threshold/peak, like :.1f or :.0%")
         if name not in allowed:
             raise ValueError(f"{{{name}}} is not a reserved name ({', '.join(sorted(RESERVED))}) or a listed label")
@@ -229,6 +247,14 @@ class Escalation(_Strict):
     threshold: float
     severity: Severity
 
+    @field_validator("threshold")
+    @classmethod
+    def _finite(cls, value: float) -> float:
+        # ``inf`` passes the ordering check after a finite threshold, but can never fire and would be quoted.
+        if not math.isfinite(value):
+            raise ValueError("must be a finite number")
+        return value
+
 
 class RuleBase(_Strict):
     """What every rule kind shares: a name, a PromQL query, a severity and a recommendation to render.
@@ -241,12 +267,21 @@ class RuleBase(_Strict):
     severity: Severity = Severity.WARNING
     rejection_ttl: timedelta | None = None
     expires_after: timedelta | None = None
+    clear_after: timedelta | None = None
+    """How long the rule must be answered without an instance before its proposal retires as cleared; unset is
+    the engine's ``clear_grace``."""
+    cooldown: timedelta | None = None
+    """After an instance's proposal retires as cleared, how long a new hit for it raises nothing (unless it is more
+    severe than the retired one)."""
+    verify_for: timedelta | None = None
+    """How long to watch a recommendation's key after a person records it deployed (:mod:`argus_scout.verify`);
+    unset is a default by severity. Never shorter than the rule's ``for``."""
     recommendation: RecommendationTemplate
 
     @field_validator("name")
     @classmethod
     def _name(cls, value: str) -> str:
-        if not _RULE_NAME.match(value):
+        if not _RULE_NAME.fullmatch(value):
             raise ValueError("letters, digits, '.', '_' and '-' only (up to 100), starting with a letter or digit")
         return value
 
@@ -257,10 +292,17 @@ class RuleBase(_Strict):
             raise ValueError("must not be empty")
         return value.strip()
 
-    @field_validator("rejection_ttl", "expires_after", mode="before")
+    @field_validator("rejection_ttl", "expires_after", "clear_after", "cooldown", "verify_for", mode="before")
     @classmethod
     def _optional_duration(cls, value: Any) -> Any:
         return None if value is None else parse_duration(value)
+
+    @field_validator("cooldown", "verify_for")
+    @classmethod
+    def _positive(cls, value: timedelta | None) -> timedelta | None:
+        if value is not None and value <= timedelta(0):
+            raise ValueError("must be longer than 0s (leave it out for the default)")
+        return value
 
     @model_validator(mode="after")
     def _templates(self) -> RuleBase:
@@ -284,7 +326,7 @@ class RuleBase(_Strict):
 
 def check_label_names(value: list[str]) -> list[str]:
     for name in value:
-        if not _NAME.match(name):
+        if not _NAME.fullmatch(name):
             raise ValueError(f"{name!r} is not a Prometheus label name")
     if len(set(value)) != len(value):
         raise ValueError("repeats a label")
@@ -322,16 +364,18 @@ class SignalRule(RuleBase):
 
     @model_validator(mode="after")
     def _check(self) -> SignalRule:
-        previous = self.threshold
+        previous, previous_severity = self.threshold, self.severity
         for step in self.escalate:
             if self.op in ("==", "!="):
                 raise ValueError("escalate needs an ordering op (>, >=, <, <=)")
             past = step.threshold > previous if self.op.startswith(">") else step.threshold < previous
             if not past:
                 raise ValueError(f"escalate threshold {step.threshold:g} is not past {previous:g} for op {self.op}")
-            if rank(step.severity) <= rank(self.severity):
-                raise ValueError(f"escalate severity {step.severity} is not above {self.severity}")
-            previous = step.threshold
+            # Each step above the last, so a bigger breach never gets a lower severity and each severity has one
+            # threshold (the one threshold_for quotes).
+            if rank(step.severity) <= rank(previous_severity):
+                raise ValueError(f"escalate severity {step.severity} is not above {previous_severity}")
+            previous, previous_severity = step.threshold, step.severity
         return self
 
     @property
@@ -403,8 +447,14 @@ class PendingStore(Protocol):
     def drop_signal_pending(self, keep: Iterable[str]) -> int: ...
 
 
+UNKNOWN_AT = "~unknown"
+"""The :class:`SignalState` entry holding when each rule was last unknown (rule name -> time). Not a rule name:
+those start with a letter or digit."""
+
+
 class SignalState:
-    """Since when each rule instance has crossed its threshold. With a ``store`` it survives restarts."""
+    """Since when each rule instance has crossed its threshold, and when each rule was last unknown. With a
+    ``store`` it survives restarts."""
 
     def __init__(self, store: PendingStore | None = None) -> None:
         self.store = store
@@ -423,8 +473,22 @@ class SignalState:
         if self.store is not None:
             self.store.save_signal_pending(rule, pending)
 
+    def mark_unknown(self, rules: Iterable[str], at: datetime) -> None:
+        """Record that ``rules`` were unknown at ``at`` (see :meth:`unknown_at`)."""
+        rules = list(rules)
+        if rules:
+            self.update(UNKNOWN_AT, {**self.unknown_at(), **dict.fromkeys(rules, at)})
+
+    def unknown_at(self) -> dict[str, datetime]:
+        """When each rule was last unknown; a rule never unknown since it was added is absent."""
+        return self.pending(UNKNOWN_AT)
+
     def keep_only(self, rules: Iterable[str]) -> None:
         keep = set(rules)
+        marks = self.unknown_at()
+        if any(name not in keep for name in marks):
+            self.update(UNKNOWN_AT, {name: at for name, at in marks.items() if name in keep})
+        keep.add(UNKNOWN_AT)
         dropped = [name for name in self._pending if name not in keep]
         for name in dropped:
             del self._pending[name]
@@ -453,6 +517,7 @@ class SignalHit:
     confidence: Confidence = Confidence.MEDIUM
     rejection_ttl: timedelta | None = None
     expires_after: timedelta | None = None
+    cooldown: timedelta | None = None
     op: str = ">"
     """The rule's comparison, so the engine can tell which of two readings is the more severe (:func:`further`)."""
     rerender: Callable[[Severity, float], Texts] | None = field(default=None, compare=False, repr=False)
@@ -540,6 +605,7 @@ def make_hit(rule: SignalRule, sample: Sample, since: datetime) -> SignalHit:
         confidence=rule.recommendation.confidence,
         rejection_ttl=rule.rejection_ttl,
         expires_after=rule.expires_after,
+        cooldown=rule.cooldown,
         op=rule.op,
         rerender=rerender,
     )
@@ -550,7 +616,9 @@ class Evaluation(list[SignalHit]):
 
     ``evaluated`` names every rule whose query was answered, so an instance of it that isn't in the
     list has cleared. ``unknown`` maps each rule that couldn't be evaluated to why; the engine treats
-    those as "can't tell", never as cleared.
+    those as "can't tell", never as cleared. :meth:`settle` adds what the engine needs to clear the rest:
+    ``clear_after`` (rule -> its own clearing time, for the rules that set one) and ``unknown_at`` (rule -> the last
+    time it was unknown, this cycle included).
     """
 
     def __init__(
@@ -565,14 +633,28 @@ class Evaluation(list[SignalHit]):
         self.evaluated: set[str] = set(evaluated)
         self.unknown: dict[str, str] = dict(unknown or {})
         self.pending = pending
+        self.clear_after: dict[str, timedelta] = {}
+        self.unknown_at: dict[str, datetime] = {}
 
     def merge(self, other: Evaluation) -> Evaluation:
-        return Evaluation(
+        merged = Evaluation(
             [*self, *other],
             evaluated=self.evaluated | other.evaluated,
             unknown={**self.unknown, **other.unknown},
             pending=self.pending + other.pending,
         )
+        merged.clear_after = {**self.clear_after, **other.clear_after}
+        merged.unknown_at = {**self.unknown_at, **other.unknown_at}
+        return merged
+
+    def settle(self, rules: Iterable[RuleBase], now: datetime, *, state: SignalState | None = None) -> Evaluation:
+        """Once every evaluator has run: record this cycle's unknown rules in ``state`` and fill ``clear_after``
+        and ``unknown_at`` for the engine. Returns ``self``."""
+        state = state if state is not None else SignalState()
+        state.mark_unknown(self.unknown, now)
+        self.clear_after = {rule.name: rule.clear_after for rule in rules if rule.clear_after is not None}
+        self.unknown_at = state.unknown_at()
+        return self
 
 
 async def evaluate(
@@ -627,6 +709,7 @@ __all__ = [
     "SignalRule",
     "SignalState",
     "Texts",
+    "UNKNOWN_AT",
     "check_label_names",
     "dedup_key",
     "evaluate",

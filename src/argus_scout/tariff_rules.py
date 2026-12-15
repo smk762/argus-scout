@@ -386,6 +386,7 @@ def _hit(
         confidence=tpl.confidence,
         rejection_ttl=rule.rejection_ttl,
         expires_after=rule.expires_after,
+        cooldown=rule.cooldown,
         op=">=",
     )
 

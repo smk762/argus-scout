@@ -58,6 +58,9 @@ rules:
 | `labels` | none | Extra labels the text may quote, without affecting identity |
 | `rejection_ttl` | none | A rejected proposal may be raised again after this long |
 | `expires_after` | `7d` | An unanswered proposal is retired this long after the signal was last seen |
+| `clear_after` | `1h` | How long the rule must be answered without the instance before its proposal retires as cleared |
+| `cooldown` | none | After a proposal retires as cleared, how long a new hit for the instance raises nothing, unless it is more severe |
+| `verify_for` | by severity | After a person records the recommendation deployed, how long to watch whether it cleared: 1h for notice, 6h for warning, 24h for critical, never shorter than `for` (see [After deploy](api.md#after-deploy)) |
 | `recommendation` | required | `title`, `action`, `rationale`, `impact` (default `low`), `confidence` (`low`, `medium` default, `high`) |
 
 **`for`.** Each cycle (`schedule.analysis_interval`, 15 minutes by default) runs every query once. A sample that
@@ -70,6 +73,21 @@ severity goes up with it and never down.
 
 **Identity.** One recommendation per rule and `labels_key` values (`disk-filling{instance="nas",mountpoint="/"}`),
 refreshed each cycle while it holds.
+
+**Flapping: `clear_after` and `cooldown`.** `for` is the opening half of hysteresis; these two are the closing half.
+A value hovering at its threshold otherwise raises a proposal, clears, and raises a new one on every crossing, each a
+new item in the briefing and the audit trail. `clear_after` sets how long the instance must stay clear before its
+proposal is retired, and `cooldown` holds back a new proposal for that long after it was:
+
+```yaml
+    for: 10m
+    clear_after: 30m
+    cooldown: 6h
+```
+
+A hit during the cooldown raises and refreshes nothing; `analyze` lists it as *cooling*. A hit more severe than the
+retired proposal is raised at once, as with rejection memory. Only retiring as cleared starts a cooldown, not expiry
+or a rejection, and the retired recommendation is the record of it, so a restart keeps it.
 
 ## Templates
 
@@ -200,11 +218,16 @@ Each analysis cycle hands the rules' hits to the recommendation engine. For each
   also go into every briefing (marked "do not propose again") and, with `files.memory` set, into that directory's
   `scout-recent-rejections.md`, so the model doesn't argue with them.
 - **New.** Otherwise a recommendation is created as `proposed`, and standing approvals are applied right then.
+- **Cooldown.** Otherwise, if the rule sets a `cooldown` and this key's last proposal retired as cleared within it,
+  the hit is *cooling* and raises nothing, unless it is more severe than that proposal was.
 - **Expiry.** A proposal is retired, with the reason in its audit trail, when its rule was evaluated and the
-  instance has been absent for more than an hour, or when it's past its expiry (`expires_after`, default 7 days
-  after the signal was last seen). Approved recommendations are left alone.
+  instance has been absent for more than `clear_after` (an hour by default), or when it's past its expiry
+  (`expires_after`, default 7 days after the signal was last seen). Approved recommendations are left alone.
 - **Unknown is not clear.** If Prometheus can't answer a rule's query, the rule is *unknown* for that cycle: its
   pending clocks are kept, it yields nothing, and the engine doesn't read its silence as the condition clearing.
+  The clearing clock restarts after it: a proposal clears only after `clear_after` of answered silence since the
+  last unknown cycle, because nobody can say what the signal did while Prometheus was down. A cooldown runs on the
+  wall clock and an outage doesn't change it.
   Only expiry can retire its proposals, so a long outage can't keep stale ones open forever. `analyze` exits 1 when
   any rule was unknown.
 
@@ -213,7 +236,10 @@ Each analysis cycle hands the rules' hits to the recommendation engine. For each
 A standing approval (`files.approvals`; see [`examples/approvals.yaml`](../examples/approvals.yaml)) moves a
 matching proposal to `approved` and records the rule's id. It matches on `analyzer` (the signal rule's `name`, or
 `*`), optional `title_pattern` and `action_pattern` regexes, `max_impact` (`low` default, or `medium`) and
-`min_confidence` (`medium` default). `scope: until` with `expires_at` makes a rule temporary.
+`min_confidence` (`medium` default). `scope: until` with `expires_at` makes a rule temporary. A rule must name an
+analyzer (`*` included) or a pattern: a rule with neither, such as one whose keys are misspelt, is refused rather
+than read as "approve every low-impact proposal". A pattern that repeats a repeat (`(a+)+`, `(\w+\s?)*`) is
+refused too: it runs on every proposal, and can backtrack for exponential time.
 
 Two guardrails no rule can override, both enforced by tests:
 

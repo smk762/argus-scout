@@ -25,7 +25,7 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +46,7 @@ from argus_scout.store.base import (
     StaleRecommendation,
     Transition,
     Unchecked,
+    Verification,
 )
 
 log = structlog.get_logger()
@@ -191,6 +192,25 @@ MIGRATIONS: tuple[str, ...] = (
         revision INTEGER NOT NULL
     );
     """,
+    # 10: whether a deployed recommendation's signal cleared (argus_scout.verify): the watch window, the unknown
+    # time within it, and the verdict, written once. A side table, so the recommendation's own row (and revision)
+    # never changes for it.
+    """
+    CREATE TABLE IF NOT EXISTS recommendation_verifications (
+        rec_id     TEXT PRIMARY KEY REFERENCES recommendations (id) ON DELETE CASCADE,
+        started_at TEXT NOT NULL,
+        window_s   REAL NOT NULL,
+        checked_at TEXT NOT NULL,
+        unknown_s  REAL NOT NULL DEFAULT 0,
+        verdict    TEXT,
+        decided_at TEXT,
+        value      REAL,
+        peak       REAL,
+        detail     TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS recommendation_verifications_decided
+        ON recommendation_verifications (decided_at) WHERE verdict IS NOT NULL;
+    """,
 )
 
 _REC_SELECT = (
@@ -283,10 +303,26 @@ class SqliteStore:
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
-            if self._tx_depth:  # inside transaction(): join it, and let the outermost commit or roll back
+            if self._tx_depth:
+                # Inside transaction(): join it as a savepoint, and let the outermost commit or roll back. A call
+                # that fails undoes its own writes, so a caller that catches the error and goes on commits none of
+                # them (and the error still reaches the outermost block if nobody catches it).
+                # One fixed name at every depth: ROLLBACK TO and RELEASE act on the most recent savepoint of that
+                # name, so nested ones unwind as a stack, and no SQL is ever built from a string.
+                self._conn.execute("SAVEPOINT scout_tx")
                 self._tx_depth += 1
                 try:
                     yield self._conn
+                except BaseException:
+                    if self._conn.in_transaction:  # SQLite may have rolled the whole transaction back already
+                        try:
+                            self._conn.execute("ROLLBACK TO scout_tx")
+                            self._conn.execute("RELEASE scout_tx")
+                        except sqlite3.Error as exc:
+                            log.warning("store.rollback_failed", error=str(exc))
+                    raise
+                else:
+                    self._conn.execute("RELEASE scout_tx")
                 finally:
                     self._tx_depth -= 1
                 return
@@ -310,7 +346,8 @@ class SqliteStore:
     @contextmanager
     def transaction(self) -> Iterator[None]:
         """One ``BEGIN IMMEDIATE`` transaction around every store call made inside it on this thread: all of them
-        commit together, or (on any exception) none do. Other threads wait for it."""
+        commit together, or (on any exception) none do. Other threads wait for it. Each store call inside is a
+        savepoint: one that raises leaves nothing behind, even if the caller catches the error and carries on."""
         with self._tx():
             yield
 
@@ -599,15 +636,27 @@ class SqliteStore:
         return self._rec_from_row(rows[0]) if rows else None
 
     def list_recommendations(
-        self, status: Status | Iterable[Status] | None = None, *, limit: int | None = None
+        self,
+        status: Status | Iterable[Status] | None = None,
+        *,
+        limit: int | None = None,
+        unverified: bool = False,
     ) -> list[Recommendation]:
-        """Recommendations, oldest first, optionally filtered to one or more statuses."""
+        """Recommendations, oldest first, optionally filtered to one or more statuses. ``unverified`` leaves out
+        those whose watch after deploy has a verdict, so a ``limit`` never fills up with finished watches."""
         sql = _REC_SELECT
         params: list[Any] = []
+        where: list[str] = []
         if status is not None:
             statuses = [status] if isinstance(status, str) else list(status)
-            sql += f" WHERE r.status IN ({', '.join('?' * len(statuses))})"
+            where.append(f"r.status IN ({', '.join('?' * len(statuses))})")
             params.extend(Status(s).value for s in statuses)
+        if unverified:
+            where.append(
+                "NOT EXISTS (SELECT 1 FROM recommendation_verifications w WHERE w.rec_id = r.id AND w.verdict IS NOT NULL)"
+            )
+        if where:
+            sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY r.created_at, r.id"
         if limit is not None:
             sql += " LIMIT ?"
@@ -651,8 +700,14 @@ class SqliteStore:
 
     # -- standing approvals (runtime rules) ---------------------------------------
     def load_runtime_rules(self) -> list[StandingRule]:
-        rows = self._query("SELECT data FROM standing_rules ORDER BY created_at, rule_id")
-        return [StandingRule.from_record(json.loads(r["data"])) for r in rows]
+        """Stored runtime rules. A row :meth:`StandingRule.from_record` refuses is skipped and logged, not loaded."""
+        rules: list[StandingRule] = []
+        for r in self._query("SELECT rule_id, data FROM standing_rules ORDER BY created_at, rule_id"):
+            try:
+                rules.append(StandingRule.from_record(json.loads(r["data"])))
+            except (ValueError, KeyError, TypeError) as exc:
+                log.error("store.bad_runtime_rule", rule_id=r["rule_id"], error=str(exc))
+        return rules
 
     def save_runtime_rule(self, rule: StandingRule) -> None:
         """Persist a runtime rule. File rules live in the YAML file and are refused."""
@@ -921,6 +976,74 @@ class SqliteStore:
                    ON CONFLICT (day, kind) DO UPDATE SET used = MAX(used, excluded.used)""",
                 [(day, str(kind), max(0, int(n))) for kind, n in counts.items()],
             )
+
+    def refund_usage(self, day: str, kind: str) -> int:
+        with self._tx() as conn:
+            conn.execute("UPDATE usage_counts SET used = MAX(used - 1, 0) WHERE day = ? AND kind = ?", (day, kind))
+            row = conn.execute("SELECT used FROM usage_counts WHERE day = ? AND kind = ?", (day, kind)).fetchone()
+        return row["used"] if row else 0
+
+    # -- verification after deploy ---------------------------------------------------------
+    @staticmethod
+    def _verification(r: sqlite3.Row) -> Verification:
+        return Verification(
+            rec_id=r["rec_id"],
+            started_at=_dt(r["started_at"]),  # type: ignore[arg-type]
+            window=timedelta(seconds=r["window_s"]),
+            checked_at=_dt(r["checked_at"]),  # type: ignore[arg-type]
+            unknown=timedelta(seconds=r["unknown_s"]),
+            verdict=r["verdict"],
+            decided_at=_dt(r["decided_at"]),
+            value=r["value"],
+            peak=r["peak"],
+            detail=r["detail"],
+        )
+
+    def get_verification(self, rec_id: str) -> Verification | None:
+        rows = self._query("SELECT * FROM recommendation_verifications WHERE rec_id = ?", (rec_id,))
+        return self._verification(rows[0]) if rows else None
+
+    def save_verification(self, verification: Verification) -> bool:
+        """Insert or update the watch; a stored verdict is final, so a row that has one is never written again."""
+        v = verification
+        with self._tx() as conn:
+            cur = conn.execute(
+                """INSERT INTO recommendation_verifications
+                       (rec_id, started_at, window_s, checked_at, unknown_s, verdict, decided_at, value, peak, detail)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT (rec_id) DO UPDATE SET
+                       checked_at = excluded.checked_at, unknown_s = excluded.unknown_s,
+                       verdict = excluded.verdict, decided_at = excluded.decided_at,
+                       value = excluded.value, peak = excluded.peak, detail = excluded.detail
+                   WHERE recommendation_verifications.verdict IS NULL""",
+                (
+                    v.rec_id,
+                    _ts(v.started_at),
+                    v.window.total_seconds(),
+                    _ts(v.checked_at),
+                    v.unknown.total_seconds(),
+                    v.verdict,
+                    _ts(v.decided_at),
+                    v.value,
+                    v.peak,
+                    v.detail,
+                ),
+            )
+            return cur.rowcount > 0
+
+    def verifications_since(self, since: datetime, limit: int = 50) -> list[Verification]:
+        rows = self._query(
+            "SELECT * FROM recommendation_verifications WHERE verdict IS NOT NULL AND decided_at > ?"
+            " ORDER BY decided_at DESC, rec_id LIMIT ?",
+            (_ts(since), limit),
+        )
+        return [self._verification(r) for r in rows]
+
+    def verification_counts(self) -> dict[str, int]:
+        rows = self._query(
+            "SELECT verdict, COUNT(*) AS n FROM recommendation_verifications WHERE verdict IS NOT NULL GROUP BY verdict"
+        )
+        return {r["verdict"]: r["n"] for r in rows}
 
     # -- counts (read at scrape time by /metrics) ----------------------------------------
     def recommendation_counts(self) -> dict[Status, int]:

@@ -75,7 +75,7 @@ services:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `url` | required, unless `peer` is set | The engine's root URL. Only that host and port are contacted. |
+| `url` | required, unless `peer` is set | The engine's root URL. Only that scheme, host and port are contacted. |
 | `peer` | unset | Used only when `url` is left out: `xtts` (XTTS-v2) reads the suite-wide `ARGUS_XTTS_URL`, `tts` (Qwen3-TTS) reads `ARGUS_TTS_URL`. See below. |
 | `voice_clone_id` | unset | A clone stored on that engine (clones are engine-specific). Wins over `speaker`. |
 | `speaker` | unset | A built-in speaker (`GET /speakers` on the engine). Neither: the engine's default voice. |
@@ -181,7 +181,7 @@ text channel.
 
 ## `webhook`
 
-POSTs each message as JSON to `url`. Only that host and port are allowed. A receiver on the LAN is fine, but a
+POSTs each message as JSON to `url`. Only that scheme, host and port are allowed. A receiver on the LAN is fine, but a
 redirect is never followed.
 
 | Key | Default | Meaning |
@@ -346,7 +346,7 @@ watching it. It uses mask's published agent contracts: HTTP `POST /push` by defa
 
 | Key | Default | Meaning |
 |---|---|---|
-| `url` | `ARGUS_MASK_URL` | The argus-mask server. Only that host and port are contacted, with no redirects. Left out, it is the suite-wide `ARGUS_MASK_URL` (the environment, the `.env` beside `scout.yaml`, or the suite settings file); with neither, or a value that isn't an absolute http(s) URL, the channel is refused and `check config` names the variable. |
+| `url` | `ARGUS_MASK_URL` | The argus-mask server. Only that scheme, host and port are contacted, with no redirects. Left out, it is the suite-wide `ARGUS_MASK_URL` (the environment, the `.env` beside `scout.yaml`, or the suite settings file); with neither, or a value that isn't an absolute http(s) URL, the channel is refused and `check config` names the variable. |
 | `face` | required | A face id or alias the server serves |
 | `wait_ready` | `0` | Seconds to wait for a ready screen. `0` skips at once. |
 | `poll_interval` | `1` | Seconds between readiness checks while waiting |

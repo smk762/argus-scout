@@ -98,22 +98,23 @@ to the template, so a slow model never costs you a briefing.
 
 If other Argus services run on this host, the values they share (the GPU broker's `ARGUS_GPU_BROKER_URL` and
 `ARGUS_GPU_BROKER_TOKEN`, the suite-wide service URLs such as `ARGUS_XTTS_URL` and `ARGUS_MASK_URL`) can live once in
-the suite settings file, `~/.config/argus/suite.env` (mode 600; `python -m argus_cortex.settings --init` creates
-it), instead of in `config/.env`. The override file `compose.suite.yaml` mounts it read-only at
-`/etc/argus/suite.env`:
+the suite settings file instead of in `config/.env`. Any secret `scout.yaml` names by variable (`token_env`,
+`api_key_env`) is looked for there too. For containers the file is `/etc/argus/suite.env`, owned by root, group
+`argus` (gid 8120), mode 640; `python -m argus_cortex.settings --container` prints the one-off host setup. The
+override file `compose.suite.yaml` mounts the directory `/etc/argus` read-only and adds group 8120 to the scout
+containers, so the file is readable whether scout runs as root or as `SCOUT_USER`:
 
 ```bash
 COMPOSE_FILE=compose.yaml:compose.suite.yaml docker compose up -d
 ```
 
-It is a separate file because compose cannot make a bind mount optional: a host without a suite file could not
-start with the mount in `compose.yaml`. `ARGUS_SUITE_ENV` names another path. Anything set in `config/.env` or the
-container's environment still wins.
+`python -m argus_cortex.settings --as <uid>:8120` checks the file against a container user before you start. The
+directory is mounted rather than the file so that a rotated token reaches the running containers. Anything set in
+`config/.env` or the container's environment still wins.
 
-Known limit ([argus-cortex#218](https://github.com/smk762/argus-cortex/issues/218)): argus-cortex reads the file
-only when root or the user the process runs as owns it, and a mode-600 file can be opened only by its owner. So
-today the mounted file must be owned by root. Otherwise it is ignored with a warning, and scout runs as if there
-were none.
+It is a separate file because a bind mount whose source is missing fails under podman. Rootless Docker, rootless
+podman and user-namespace remapping show the root-owned file as nobody's, so argus-cortex ignores it there with a
+warning: keep the values in `config/.env` on those hosts.
 
 The `scout` container carries the labels argus-iris's agents build the suite's service directory from:
 `argus.peer: scout`, `argus.service: argus-scout`, `argus.health: /health` and `argus.port: "8400"`.

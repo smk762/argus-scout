@@ -18,6 +18,7 @@ retry bug misbehaves.
 from __future__ import annotations
 
 import json
+import os
 import threading
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar, Token
@@ -86,6 +87,10 @@ class UsageCounter(Protocol):
         """Raise each kind's count on ``day`` to at least ``counts[kind]`` (never lowers one)."""
         ...
 
+    def refund_usage(self, day: str, kind: str) -> int:
+        """Take back one ``kind`` charged on ``day`` (never below zero). Returns the count after."""
+        ...
+
 
 class DailyBudget:
     """Per-kind daily caps.
@@ -130,10 +135,13 @@ class DailyBudget:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.state_path.with_suffix(self.state_path.suffix + ".tmp")
             payload = {"day": self._day.isoformat() if self._day else None, "counts": self._counts}
-            tmp.write_text(json.dumps(payload), encoding="utf-8")
+            with tmp.open("w", encoding="utf-8") as fh:
+                fh.write(json.dumps(payload))
+                fh.flush()
+                os.fsync(fh.fileno())  # on disk before the rename, so a crash never leaves an empty or stale file
             tmp.replace(self.state_path)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("budget.save_failed", error=str(exc), path=str(self.state_path))
+        except Exception as exc:  # noqa: BLE001 — counting goes on in memory; a restart would lose today's counts
+            log.error("budget.save_failed", error=str(exc), path=str(self.state_path), counts=self._counts)
 
     def _roll(self) -> str:
         """Start a new day at local midnight; returns today's ISO date. With a counter the day is part of each
@@ -179,6 +187,11 @@ class DailyBudget:
 
         With a counter, the limit check and the increment are one transaction in the store, so concurrent
         processes can't both take the last unit."""
+        return self.reserve(kind) is not None
+
+    def reserve(self, kind: str) -> str | None:
+        """Like :meth:`try_consume`, but returns the day (ISO date) the unit was charged to, or None when refused.
+        Pass that day to :meth:`refund`, so a unit given back after midnight comes off the day it was taken on."""
         manual = is_manual()
         allow_over = manual and not self.block_manual
         limit = self.limit_for(kind)
@@ -195,12 +208,31 @@ class DailyBudget:
                     self._counts[kind] = used
             if not ok:
                 log.warning("budget.exhausted", kind=kind, used=used, limit=limit, manual=manual)
-                return False
+                return None
             if 0 < limit < used:
                 log.warning("budget.manual_over_limit", kind=kind, used=used, limit=limit)
             self._save()
             self._publish()
-            return True
+            return day
+
+    def refund(self, kind: str, day: str | None = None) -> None:
+        """Give back one unit of ``kind`` taken by :meth:`reserve` for work that then didn't happen (a unit
+        reserved before an ``await`` so concurrent callers can't all take the last one). Never below zero.
+
+        ``day`` is the one :meth:`reserve` returned (default today). A unit taken before midnight comes off that
+        day, never today's count: in the store that day's row; without one, the day is gone and nothing changes."""
+        with self._lock:
+            today = self._roll()
+            if day is not None and day != today:
+                if self.counter is not None:
+                    self.counter.refund_usage(day, kind)
+                return
+            if self.counter is not None:
+                self._counts[kind] = self.counter.refund_usage(today, kind)
+            else:
+                self._counts[kind] = max(0, self._counts.get(kind, 0) - 1)
+            self._save()
+            self._publish()
 
     def consume(self, kind: str) -> None:
         """Like :meth:`try_consume` but raises :class:`BudgetExhaustedError` when refused."""

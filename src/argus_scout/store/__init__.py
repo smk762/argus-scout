@@ -12,6 +12,7 @@ from argus_scout.store.base import (
     Store,
     StoreConflict,
     Transition,
+    Verification,
 )
 from argus_scout.store.sqlite import SqliteStore
 
@@ -28,4 +29,5 @@ __all__ = [
     "Store",
     "StoreConflict",
     "Transition",
+    "Verification",
 ]

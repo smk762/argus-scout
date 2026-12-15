@@ -15,10 +15,12 @@ import threading
 import time
 import wave
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from argus_cortex.net import afetch
+from pydantic import ValidationError
 
 np = pytest.importorskip("numpy")
 
@@ -394,6 +396,70 @@ class StatefulRpc:
         return {}
 
 
+async def test_a_restore_call_that_raises_anything_still_restores_the_rest(tmp_path, monkeypatch):
+    """A revert that raises something other than ChannelError is reported, and the other reverts are still sent."""
+    rpc, reverts = StatefulRpc(), []
+    set_up = asyncio.Event()
+
+    async def call(method, params=None):
+        if set_up.is_set():
+            reverts.append(method)
+            if len(reverts) == 1:
+                raise RuntimeError("transport fell over")
+        return await StatefulRpc.call(rpc, method, params)
+
+    def fake_play(cfg, data, duration, stop=None):
+        set_up.set()
+        return time.monotonic() - duration
+
+    monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
+    channel = SnapcastChannel(
+        snap_cfg(
+            tmp_path / "x.fifo", control="tcp://snap:1705", stream="scout", groups=["g1"], volume=70, restore_delay=0
+        )
+    )
+    channel.rpc = SimpleNamespace(call=call)
+    result = await channel.play(speech(), message())
+    assert result.ok and "restore failed: transport fell over" in result.detail
+    assert reverts == ["Client.SetVolume", "Group.SetStream"]  # the volume revert raised; the stream one still went
+
+
+async def test_a_cancel_during_the_restore_still_sends_every_revert(tmp_path, monkeypatch):
+    """A cancel that lands while a revert is in flight neither drops the reverts after it nor goes unreported."""
+    rpc, reverts = StatefulRpc(), []
+    set_up, reverting, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def call(method, params=None):
+        if set_up.is_set():
+            reverts.append(method)
+            if len(reverts) == 1:
+                reverting.set()
+                await release.wait()  # the first revert is in flight when the cancel lands
+        return await StatefulRpc.call(rpc, method, params)
+
+    def fake_play(cfg, data, duration, stop=None):
+        set_up.set()
+        return time.monotonic() - duration
+
+    monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
+    channel = SnapcastChannel(
+        snap_cfg(
+            tmp_path / "x.fifo", control="tcp://snap:1705", stream="scout", groups=["g1"], volume=70, restore_delay=0
+        )
+    )
+    channel.rpc = SimpleNamespace(call=call)
+    task = asyncio.create_task(channel.play(speech(), message()))
+    await asyncio.wait_for(reverting.wait(), 2)
+    task.cancel()
+    await asyncio.sleep(0.01)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 2)
+    assert reverts == ["Client.SetVolume", "Group.SetStream"]
+    assert (rpc.percent, rpc.muted) == (30, True)
+    assert not channel._playing.locked()
+
+
 async def test_concurrent_snapcast_plays_queue_and_leave_the_settings_as_they_were(tmp_path, monkeypatch):
     rpc = StatefulRpc()
 
@@ -411,6 +477,47 @@ async def test_concurrent_snapcast_plays_queue_and_leave_the_settings_as_they_we
     assert first.ok and second.ok
     assert (rpc.percent, rpc.muted) == (30, True)  # the originals, not the first play's volume
     assert not rpc.overlapped  # never two writers in the FIFO at once
+
+
+async def test_a_cancelled_play_holds_the_lock_until_its_writer_thread_stops(tmp_path, monkeypatch):
+    import threading
+
+    state = {"writers": 0, "overlapped": False, "entries": 0, "exited": []}
+    entered = threading.Event()
+
+    def fake_play(cfg, data, duration, stop=None):
+        state["entries"] += 1
+        entry = state["entries"]
+        state["writers"] += 1
+        state["overlapped"] |= state["writers"] > 1
+        entered.set()
+        while not stop.is_set():  # a long write, until told to stop
+            time.sleep(0.01)
+        time.sleep(0.1)  # the next poll notices the stop and closes the FIFO
+        state["writers"] -= 1
+        state["exited"].append(entry)
+        return time.monotonic() - duration
+
+    monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
+    channel = SnapcastChannel(snap_cfg(tmp_path / "x.fifo", restore_delay=0))
+    first = asyncio.create_task(channel.play(speech(), message()))
+    assert await asyncio.to_thread(entered.wait, 2), "the first play never reached its writer"
+    entered.clear()
+    second = asyncio.create_task(channel.play(speech(), message()))
+    await asyncio.sleep(0)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    # The cancelled play's own writer finished before the play returned. (Not ``writers == 0``: the second play
+    # may already have taken the lock and started its writer by the time this line runs.)
+    assert state["exited"][:1] == [1]
+    # The cancelled play released the lock: the second reaches its writer (a leaked lock would time out here).
+    assert await asyncio.to_thread(entered.wait, 2), "the second play never reached its writer"
+    assert state["entries"] == 2
+    second.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await second
+    assert not state["overlapped"]
 
 
 async def test_snapcast_rpc_errors_and_timeouts_are_bounded():
@@ -510,12 +617,12 @@ class FakeMask:
         return [r for r in self.requests if r.url.path == "/push"]
 
 
-def mask_channel(fake, *, environ=None, sleeps=None, **kw):
+def mask_channel(fake, *, environ=None, sleeps=None, url="http://mask:8000", **kw):
     async def sleep(seconds):
         if sleeps is not None:
             sleeps.append(seconds)
 
-    cfg = MaskConfig(kind="mask", name="face", url="http://mask:8000", face="holly", **kw)
+    cfg = MaskConfig(kind="mask", name="face", url=url, face="holly", **kw)
     return MaskChannel(cfg, environ=environ or {}, fetcher=fake.fetcher, sleep=sleep)
 
 
@@ -573,14 +680,23 @@ async def test_mask_ready_screen_gets_pcm_with_the_right_headers():
 
 async def test_mask_bearer_token_from_env_and_refusal_without_it():
     fake = FakeMask(mask_health(screens=READY))
-    await mask_channel(fake, token_env="SCOUT_MASK_TOKEN", environ={"SCOUT_MASK_TOKEN": "s3cret"}).play(
-        speech(), message()
-    )
+    # token_env requires https (or http to loopback); the helper's default URL is plain http to a LAN name.
+    await mask_channel(
+        fake, url="https://mask:8000", token_env="SCOUT_MASK_TOKEN", environ={"SCOUT_MASK_TOKEN": "s3cret"}
+    ).play(speech(), message())
     assert {r.headers["authorization"] for r in fake.requests} == {"Bearer s3cret"}
     unset = FakeMask(mask_health(screens=READY))
     with pytest.raises(ChannelError, match="SCOUT_MASK_TOKEN is not set"):
-        await mask_channel(unset, token_env="SCOUT_MASK_TOKEN").play(speech(), message())
+        await mask_channel(unset, url="https://mask:8000", token_env="SCOUT_MASK_TOKEN").play(speech(), message())
     assert unset.requests == []
+    with pytest.raises(ValidationError, match="token_env requires https"):
+        MaskConfig(kind="mask", name="face", url="http://mask:8000", face="holly", token_env="SCOUT_MASK_TOKEN")
+    assert (
+        MaskConfig(
+            kind="mask", name="face", url="http://127.0.0.1:8000", face="holly", token_env="SCOUT_MASK_TOKEN"
+        ).token_env
+        == "SCOUT_MASK_TOKEN"
+    )
 
 
 async def test_mask_push_refused_for_a_vanished_screen_is_skipped_and_errors_fail():
@@ -839,3 +955,37 @@ def test_wav_helper_round_trip_through_stdlib_wave():
     data = to_wav(sine(rate=16000, channels=2))
     with wave.open(io.BytesIO(data)) as w:
         assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (16000, 2, 2)
+
+
+async def test_a_cancelled_play_waits_out_the_buffer_before_restoring(tmp_path, monkeypatch):
+    """Snapcast keeps playing what it buffered after the writer stops: a cancelled play restores the volume only
+    after ``restore_delay``, as a finished one does, so the tail isn't heard at the restored volume."""
+    import threading
+
+    rpc, entered, restored_at = StatefulRpc(), threading.Event(), []
+    real_call = rpc.call
+
+    async def call(method, params=None):
+        if method == "Client.SetVolume" and params["volume"]["percent"] == 30:
+            restored_at.append(time.monotonic())
+        return await real_call(method, params)
+
+    rpc.call = call
+
+    def fake_play(cfg, data, duration, stop=None):
+        entered.set()
+        while not stop.is_set():
+            time.sleep(0.01)
+        return time.monotonic()
+
+    monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
+    channel = SnapcastChannel(snap_cfg(tmp_path / "x.fifo", control="tcp://snap:1705", volume=70, restore_delay=0.3))
+    channel.rpc = rpc
+    play = asyncio.create_task(channel.play(speech(), message()))
+    assert await asyncio.to_thread(entered.wait, 2)
+    cancelled_at = time.monotonic()
+    play.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await play
+    assert rpc.percent == 30  # restored all the same
+    assert restored_at and restored_at[0] - cancelled_at >= 0.25

@@ -5,6 +5,7 @@ import json
 import sys
 import textwrap
 from importlib.metadata import EntryPoint
+from pathlib import Path
 
 import httpx
 import pytest
@@ -188,6 +189,25 @@ def test_configured_ids_never_collide_on_the_separator_or_whitespace():
     )
 
 
+def test_configured_ids_never_collide_across_json_types():
+    # JSON number 1 and string "1" both stringify to "1"; the readable form is strings-only so they stay apart.
+    cfg = AM.model_copy(update={"id": "labels.instance"})
+    as_int = map_response(cfg, {"alerts": [{"labels": {"alertname": "X", "instance": 1}}]}).events[0].event_id
+    as_str = map_response(cfg, {"alerts": [{"labels": {"alertname": "X", "instance": "1"}}]}).events[0].event_id
+    as_float = map_response(cfg, {"alerts": [{"labels": {"alertname": "X", "instance": 1.0}}]}).events[0].event_id
+    assert as_str == "am:1"
+    assert as_int != as_str and as_float != as_str and as_int != as_float
+    assert as_int.startswith("am:") and as_float.startswith("am:")
+
+
+def test_empty_configured_id_paths_are_rejected():
+    # Config already rejects id: []; _configured_id must too so a bypass can't merge every item onto "{name}:".
+    empty = AM.model_construct(**{**AM.model_dump(), "id": []})
+    mapped = map_response(empty, _am(("a", "warning"), ("b", "warning")))
+    assert mapped.events == []
+    assert all("id: no paths configured" in s for s in mapped.skipped)
+
+
 def test_derived_id_ignores_volatile_fields_but_keeps_payload_identity():
     cfg = JsonPollSource(kind="json_poll", name="jobs", url="http://backups:8080/status", items="jobs")
     base = {"summary": "Backup late", "payload": {"job": "nas"}}
@@ -197,6 +217,12 @@ def test_derived_id_ignores_volatile_fields_but_keeps_payload_identity():
     other = map_response(cfg, {"jobs": [{**base, "payload": {"job": "laptop"}}]})
     assert other.events[0].event_id != one.events[0].event_id
     assert not one.warnings
+    # A counter in payload changes the derived id every poll; the docs must say to set id: or keep payload stable.
+    churn = map_response(cfg, {"jobs": [{**base, "payload": {"job": "nas", "age_hours": 3}}]})
+    assert churn.events[0].event_id != one.events[0].event_id
+    sources_doc = (Path(__file__).resolve().parent.parent / "docs" / "sources.md").read_text()
+    assert "Payload must be stable identity" in sources_doc
+    assert "Prefer `id:` whenever payload can change" in sources_doc
 
 
 def test_a_polled_item_cannot_post_as_another_source():
@@ -252,7 +278,7 @@ async def test_poll_once_uses_the_guarded_fetch_with_config_host_allowed():
     assert len(events) == 2
     [(url, kwargs)] = calls
     assert url == POLL.url
-    assert kwargs["allow_hosts"] == ["status.lan:9093"]
+    assert kwargs["allow_hosts"] == ["http://status.lan:9093"]
     assert kwargs["headers"]["Authorization"] == "Bearer abc"
     assert kwargs["max_bytes"] <= 4 * 1024 * 1024
 
@@ -295,10 +321,54 @@ async def test_poll_once_through_argus_cortex_net_reaches_a_lan_host():
         await poll_once(redirecting, environ={"ALERTS_AUTH": "x"}, fetcher=fetcher)
 
 
+@pytest.mark.parametrize(
+    "location",
+    [
+        "http://status.lan:22/",  # the configured host, another port
+        "http://status.lan/",  # the configured host, the default port (80, not the configured 9093)
+    ],
+)
+async def test_a_redirect_off_the_configured_host_and_port_must_pass_the_public_address_rule(location):
+    """Only the configured host *and port* skip the public-address rule. A hop to any other port, on the same LAN
+    host included, is checked again; here it resolves to a private address and is refused."""
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/redirect":
+            return httpx.Response(302, headers={"location": location})
+        return httpx.Response(200, json=ALERTS)
+
+    fetcher = functools.partial(afetch, transport=httpx.MockTransport(handler), resolve=lambda host, port: ["10.0.0.5"])
+    redirecting = POLL.model_copy(update={"url": "http://status.lan:9093/redirect"})
+    with pytest.raises(SourceError, match="non-public address"):
+        await poll_once(redirecting, environ={"ALERTS_AUTH": "x"}, fetcher=fetcher)
+    assert len(seen) == 1  # the hop was refused before any request went to it
+
+
+async def test_a_redirect_to_another_scheme_on_the_configured_host_and_port_must_pass_the_public_address_rule():
+    """The allow-list entry pins the scheme as well (argus-cortex#302): ``http://status.lan:9093`` redirecting to
+    ``https://status.lan:9093`` is another origin, so on a private address the hop is refused."""
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/redirect":
+            return httpx.Response(302, headers={"location": "https://status.lan:9093/"})
+        return httpx.Response(200, json=ALERTS)
+
+    fetcher = functools.partial(afetch, transport=httpx.MockTransport(handler), resolve=lambda host, port: ["10.0.0.5"])
+    redirecting = POLL.model_copy(update={"url": "http://status.lan:9093/redirect"})
+    with pytest.raises(SourceError, match="non-public address"):
+        await poll_once(redirecting, environ={"ALERTS_AUTH": "x"}, fetcher=fetcher)
+    assert len(seen) == 1  # the hop was refused before any request went to it
+
+
 def test_allow_host():
-    assert allow_host("https://status.example/x") == "status.example:443"
-    assert allow_host("http://Status.lan/x") == "status.lan:80"
-    assert allow_host("http://[fd00::1]:8080/") == "[fd00::1]:8080"
+    assert allow_host("https://status.example/x") == "https://status.example:443"
+    assert allow_host("http://Status.lan/x") == "http://status.lan:80"
+    assert allow_host("HTTP://status.lan.:9093/") == "http://status.lan:9093"
+    assert allow_host("http://[fd00::1]:8080/") == "http://[fd00::1]:8080"
 
 
 # --- registry ------------------------------------------------------------------------------------------------
@@ -502,3 +572,23 @@ def test_json_poll_maps_a_feeds_spoken_sentence_onto_speech():
     plain = JsonPollSource(kind="json_poll", name="env", url="http://feed.lan/status", items="items")
     [event] = map_response(plain, {"items": [{"summary": "s", "speech": "Said aloud"}]}).events
     assert event.speech == "Said aloud"
+
+
+@pytest.mark.parametrize("interval", [float("inf"), float("nan"), 1e20, 10**400, -(10**400), -5, 0, True, "soon"])
+def test_a_poller_interval_the_scheduler_cannot_use_fails_its_entry(plugin_module, interval):
+    import importlib
+    from types import SimpleNamespace
+
+    pigeon = importlib.import_module(plugin_module).Pigeon()
+    with pytest.raises(TypeError, match="interval must be a positive number"):
+        registry_module._check_bound("p", pigeon, SimpleNamespace(name="p", interval=interval))
+
+
+@pytest.mark.parametrize("interval", [None, 30, 0.5, 86400.0])
+def test_a_poller_interval_that_is_missing_or_usable_passes(plugin_module, interval):
+    import importlib
+    from types import SimpleNamespace
+
+    pigeon = importlib.import_module(plugin_module).Pigeon()
+    registry_module._check_bound("p", pigeon, SimpleNamespace(name="p", interval=interval))  # None: the default
+    registry_module._check_bound("p", pigeon, SimpleNamespace(name="p"))

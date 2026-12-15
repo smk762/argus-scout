@@ -346,8 +346,8 @@ class SnapcastChannel:
         for method, params in reversed(undo):
             try:
                 await self.rpc.call(method, params)
-            except ChannelError as exc:
-                errors.append(str(exc))
+            except Exception as exc:  # noqa: BLE001 — one failed revert must not skip the rest, nor mask the play
+                errors.append(str(exc) or type(exc).__name__)
                 log.warning("channel.snapcast.restore_failed", channel=self.config.name, error=str(exc))
         return errors
 
@@ -370,16 +370,41 @@ class SnapcastChannel:
                     undo.append(revert)
                     await self.rpc.call(*change)
             stop = threading.Event()
+            writer = asyncio.ensure_future(asyncio.to_thread(play_into_fifo, cfg, data, duration, stop))
             try:
-                started = await asyncio.to_thread(play_into_fifo, cfg, data, duration, stop)
+                started = await asyncio.shield(writer)
             except asyncio.CancelledError:
-                stop.set()  # the writer thread notices within a poll and closes the FIFO
+                # The thread can't be cancelled: tell it to stop (it notices within a poll and closes the FIFO)
+                # and wait for it, so the lock is never released while it is still writing.
+                stop.set()
+                while not writer.done():
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await asyncio.wait({writer})
+                if not writer.cancelled():
+                    writer.exception()  # retrieved: a cancelled play has no result to report
+                if undo:
+                    # Snapcast still plays what it buffered before the writer stopped: wait that out, as a finished
+                    # play does, so it isn't heard at the restored volume. A second cancel cuts the wait short.
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await asyncio.sleep(cfg.restore_delay)
                 raise
             if undo:  # let the speakers play out what is still buffered before putting things back
                 await asyncio.sleep(max(0.0, started + duration + cfg.restore_delay - time.monotonic()))
         finally:
             if undo:
-                restore_errors = await self._restore(undo)
+                # Every revert is sent even if the play is cancelled meanwhile (again, or for the first time while
+                # it waits out the buffer): a cancel here would leave the speakers muted, loud or on scout's stream.
+                # Each call is bounded by control_timeout. The cancel is raised once the restore is done.
+                restore = asyncio.ensure_future(self._restore(undo))
+                cancelled: asyncio.CancelledError | None = None
+                while not restore.done():
+                    try:
+                        await asyncio.shield(restore)
+                    except asyncio.CancelledError as exc:
+                        cancelled = exc
+                restore_errors = restore.result()
+                if cancelled is not None:
+                    raise cancelled
         detail = f"played {duration:.1f}s into {os.path.basename(cfg.fifo)} as {self.format}"
         if undo:
             detail += f"; {len(undo)} snapserver setting{'s' * (len(undo) != 1)} changed and restored"

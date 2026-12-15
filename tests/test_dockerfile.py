@@ -6,9 +6,12 @@ import importlib
 import inspect
 import json
 import re
+import shlex
+import sys
 import tomllib
 from pathlib import Path
 
+import pytest
 import typer
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -40,24 +43,56 @@ def _command() -> list[str]:
 
 def _resolve(target: str):
     module, _, attr = target.partition(":")
+    # The target comes from the Dockerfile or pyproject.toml: import it only if it is this package's own module.
+    assert module == "argus_scout" or module.startswith("argus_scout."), f"{target} is not an argus_scout target"
     obj = importlib.import_module(module)
     for part in attr.split("."):
         obj = getattr(obj, part)
     return obj
 
 
-def test_image_command_targets_exist():
+def _env_settings(lines: list[str]) -> dict[str, str]:
+    """Settings from ``ENV`` instruction bodies: ``A=1 B="two words"`` (any number, quoted or not) or the legacy
+    ``NAME value`` (the rest of the line is the value). Continuations are already joined by :func:`_instructions`."""
+    env: dict[str, str] = {}
+    for rest in lines:
+        words = shlex.split(rest)
+        if words and "=" not in words[0]:  # ENV NAME value with spaces
+            env[words[0]] = rest.split(None, 1)[1].strip() if len(words) > 1 else ""
+            continue
+        for word in words:
+            name, sep, value = word.partition("=")
+            assert sep and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name), f"unreadable ENV setting {word!r}"
+            env[name] = value
+    return env
+
+
+def _image_env() -> dict[str, str]:
+    """The ``ENV`` settings in the Dockerfile (what the container's command runs with), in every form Docker reads."""
+    return _env_settings(_instructions()["ENV"])
+
+
+def _parse_cli(command: list[str]):
+    """Parse ``command`` (``script subcommand args...``) as the image's CLI would: strictly, so an unknown or renamed
+    option, a bad value or a missing required one raises a usage error here rather than in the container."""
+    scripts = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["scripts"]
+    group = typer.main.get_command(_resolve(scripts[command[0]]))
+    commands = group.commands  # type: ignore[attr-defined]
+    assert command[1] in commands, f"{command[0]} has no {command[1]!r} command"
+    with commands[command[1]].make_context(command[1], list(command[2:])) as ctx:
+        return ctx
+
+
+def test_image_command_targets_exist(monkeypatch):
     command = _command()
     scripts = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["scripts"]
     if command[0] in scripts:
-        app = _resolve(scripts[command[0]])
-        group = typer.main.get_command(app)
-        commands = group.commands  # type: ignore[attr-defined]
-        assert command[1] in commands, f"{command[0]} has no {command[1]!r} command"
-        # Parse the arguments the image passes, so a renamed option breaks here rather than in the container.
-        sub = commands[command[1]]
-        ctx = sub.make_context(command[1], list(command[2:]), resilient_parsing=True)
-        assert ctx.params.get("host") == "0.0.0.0"
+        for name, value in _image_env().items():
+            monkeypatch.setenv(name, value)
+        # The image's SCOUT_CONFIG is a mounted file: stand in the packaged starter config for it.
+        monkeypatch.setenv("SCOUT_CONFIG", str(ROOT / "src" / "argus_scout" / "examples" / "scout.yaml"))
+        ctx = _parse_cli(command)
+        assert "--host" in command and ctx.params.get("host") == "0.0.0.0", "the image listens beyond loopback"
     elif command[0] == "uvicorn":
         target = next(arg for arg in command[1:] if not arg.startswith("-") and ":" in arg)
         assert _resolve(target) is not None
@@ -122,3 +157,34 @@ def test_image_installs_every_builtin_extra():
     assert not missing, f"the image doesn't install these built-ins' extras (add them to the Dockerfile): {missing}"
     stray = installed - set(optional)
     assert not stray, f"the Dockerfile installs extras pyproject.toml doesn't define: {stray}"
+
+
+@pytest.mark.parametrize("args", [["--host", "0.0.0.0", "--portt", "8400"], ["--port", "eighty"], ["extra"]])
+def test_image_command_parse_is_strict(args):
+    import click
+    from typer.exceptions import TyperException
+
+    # Typer 0.2x vendors Click (``typer._click``): its UsageError is a TyperException, not click's own.
+    with pytest.raises((click.UsageError, TyperException)):
+        _parse_cli(["argus-scout", "serve", *args])
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (["SCOUT_CONFIG=/config/scout.yaml"], {"SCOUT_CONFIG": "/config/scout.yaml"}),
+        (["A=1 B=2"], {"A": "1", "B": "2"}),  # several settings on one line
+        (['X="a b" Y=c'], {"X": "a b", "Y": "c"}),  # a quoted value keeps its space
+        (["NAME some value"], {"NAME": "some value"}),  # the legacy space-separated form
+        (["A=1   B=2"], {"A": "1", "B": "2"}),  # a joined continuation leaves extra spaces
+    ],
+)
+def test_the_env_reader_reads_every_form(lines, expected):
+    assert _env_settings(lines) == expected
+
+
+def test_indented_and_continued_env_lines_are_read(tmp_path, monkeypatch):
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text('FROM x\n  ENV A=1 \\\n      B="two words"\nCMD ["a"]\n')
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+    assert _image_env() == {"A": "1", "B": "two words"}

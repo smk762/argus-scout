@@ -22,12 +22,17 @@ Guardrails, which no rule can override:
 
 from __future__ import annotations
 
+import math
 import re
+import re._constants as _sre  # re's own parser and opcodes, to vet a rule's regex (see check_pattern)
 import threading
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from re._parser import SubPattern as _SubPattern
+from re._parser import parse as _sre_parse
 from typing import Any, Literal, Protocol
 from uuid import uuid4
 
@@ -45,26 +50,122 @@ _LEVELS = {"low": 0, "medium": 1, "high": 2}
 
 
 def normalise_title(title: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
+    """Case-fold and keep letters/digits in any script; punctuation collapses to spaces.
+
+    ASCII-only stripping made ``Über alert`` and ``ber alert`` the same key, and turned
+    CJK/Cyrillic titles into ``\"\"``. An all-punctuation title still normalises to ``\"\"``.
+    """
+    text = unicodedata.normalize("NFKC", title).casefold()
+    return " ".join("".join(ch if ch.isalnum() else " " for ch in text).split())
+
+
+_HIGH_IMPACT = r"high|critical|major|significant|severe"
+_LOW_IMPACT = r"low|minor|small|negligible|marginal"
+# "no significant impact" / "not high" must not count as that keyword.
+_NEGATED_IMPACT = re.compile(rf"\b(?:no|not|without|never)\s+(?:\w+\s+){{0,2}}(?:{_HIGH_IMPACT}|{_LOW_IMPACT})\b")
+
+
+def _impact_words(rec: Recommendation) -> tuple[bool, bool]:
+    """Whether the free-text ``impact`` names a high level, and a low one, outside a negation."""
+    text = _NEGATED_IMPACT.sub(" ", rec.impact.lower())
+    high = bool(re.search(rf"\b(?:{_HIGH_IMPACT})\b", text))
+    low = bool(re.search(rf"\b(?:{_LOW_IMPACT})\b", text))
+    return high, low
 
 
 def impact_level(rec: Recommendation) -> str:
-    """Coarse impact level from the free-text ``impact`` field (unknown → medium)."""
-    text = rec.impact.lower()
-    if re.search(r"\b(high|critical|major|significant|severe)\b", text):
+    """Coarse impact level from the free-text ``impact`` field (unknown or mixed → medium)."""
+    high, low = _impact_words(rec)
+    if high and not low:
         return "high"
-    if re.search(r"\b(low|minor|small|negligible|marginal)\b", text):
+    if low and not high:
         return "low"
     return "medium"
 
 
 def guardrail_block(rec: Recommendation) -> str | None:
-    """Why ``rec`` may never be auto-approved, or None."""
+    """Why ``rec`` may never be auto-approved, or None.
+
+    Stricter than :func:`impact_level` on purpose: a mixed impact ("minor, could become high") reads as medium to a
+    rule's ``max_impact``, but any high word outside a negation blocks here, so an unclear impact goes to a person."""
     if rec.severity == Severity.CRITICAL:
         return "critical signal"
-    if impact_level(rec) == "high":
+    if _impact_words(rec)[0]:
         return "high impact"
     return None
+
+
+# How many times enclosing repeats may run a variable repeat before a pattern counts as catastrophic: ``(\d+\.){3}``
+# splits its input O(n^2) ways, ``(a+){1,30}`` about as many ways as ``(a+)+``.
+_MAX_OUTER_REPEATS = 3
+
+
+def _nested_repeat(items: Any, outer: float = 1) -> bool:
+    """Whether a parsed pattern runs something that repeats a variable number of times more than
+    :data:`_MAX_OUTER_REPEATS` times over (``outer`` is the product of the enclosing repeats' upper bounds).
+
+    An atomic group or possessive repeat is never backtracked into from outside, so the repeats around it don't
+    count against what it holds; but the engine still backtracks freely inside it while matching it, so what it
+    holds is checked on its own (``(?>(a+)+b)`` is refused, ``(?>a+)+`` is not). An opcode that holds a
+    subpattern and isn't handled here counts as nested, so a construct this walker doesn't know fails closed."""
+    for op, av in items:
+        if op in (_sre.MAX_REPEAT, _sre.MIN_REPEAT):
+            low, high, inner = av
+            if outer > _MAX_OUTER_REPEATS and high != low:
+                return True
+            if _nested_repeat(inner, outer * (math.inf if high == _sre.MAXREPEAT else high)):
+                return True
+        elif op is _sre.POSSESSIVE_REPEAT:  # X{m,n}+ is (?>X{m,n}): its body is checked on its own
+            _low, high, inner = av
+            if _nested_repeat(inner, math.inf if high == _sre.MAXREPEAT else high):
+                return True
+        elif op is _sre.ATOMIC_GROUP:
+            if _nested_repeat(av):
+                return True
+        elif op is _sre.SUBPATTERN:
+            if _nested_repeat(av[-1], outer):
+                return True
+        elif op is _sre.BRANCH:
+            if any(_nested_repeat(branch, outer) for branch in av[1]):
+                return True
+        elif op in (_sre.ASSERT, _sre.ASSERT_NOT):
+            if _nested_repeat(av[1], outer):
+                return True
+        elif op is _sre.GROUPREF_EXISTS:  # (?(1)yes|no)
+            _group, yes, no = av
+            if _nested_repeat(yes, outer) or (no is not None and _nested_repeat(no, outer)):
+                return True
+        elif any(isinstance(arg, _SubPattern) for arg in (av if isinstance(av, (tuple, list)) else (av,))):
+            return True
+    return False
+
+
+def check_pattern(pattern: str) -> str:
+    """``pattern`` if it is a regex a rule may use, else :class:`ValueError`.
+
+    A rule's pattern runs against every proposal, in the analysis cycle, and Python's ``re`` has no timeout, so one
+    that backtracks catastrophically would stall scout. A variable repeat inside an unbounded repeat, or inside
+    repeats bounded above :data:`_MAX_OUTER_REPEATS` (``(a+)+``, ``(\\w+\\s?)*``, ``(.*,)*``, ``(a+){1,30}``), is the
+    usual cause, and is refused. Overlapping alternatives (``(a|a)*``) are not caught; patterns are capped in length
+    where they come in over HTTP.
+
+    A pattern ``re`` can parse but not compile (a look-behind of variable width), or refuses with something other
+    than ``re.error`` (a repeat count or a nesting depth beyond its limits), is a :class:`ValueError` too: a rule
+    is refused when it is loaded, never by raising on the first proposal it is matched against."""
+    try:
+        parsed = _sre_parse(pattern)
+    except (re.error, OverflowError, RecursionError) as exc:
+        raise ValueError(f"not a valid regular expression: {exc}") from None
+    if _nested_repeat(parsed):
+        raise ValueError(
+            f"{pattern!r} repeats a repeat (like (a+)+), which can take exponential time; "
+            "use a possessive (a++) or atomic group, or a simpler pattern"
+        )
+    try:
+        re.compile(pattern, re.IGNORECASE)  # as StandingRule.matches runs it
+    except (re.error, OverflowError, RecursionError) as exc:
+        raise ValueError(f"not a valid regular expression: {exc}") from None
+    return pattern
 
 
 def _level(value: Any, default: str, allowed: tuple[str, ...]) -> str:
@@ -115,12 +216,14 @@ class StandingRule:
             raise ValueError(f"scope must be analyzer or until, got {scope!r}")
         for key in ("title_pattern", "action_pattern"):
             if raw.get(key):
-                re.compile(str(raw[key]))
+                check_pattern(str(raw[key]))
         rule = cls(
-            rule_id=str(raw.get("id") or f"file-{index}"),
+            # ``rule_id`` is what ``to_dict`` writes, so a dumped rule pasted into the file keeps its id.
+            rule_id=str(raw.get("id") or raw.get("rule_id") or f"file-{index}"),
             scope=scope,  # type: ignore[arg-type]
             analyzer=str(raw.get("analyzer") or "*"),
             title_pattern=str(raw["title_pattern"]) if raw.get("title_pattern") else None,
+            title_exact=str(raw["title_exact"]) if raw.get("title_exact") else None,
             action_pattern=str(raw["action_pattern"]) if raw.get("action_pattern") else None,
             max_impact=_level(raw.get("max_impact"), "low", ("low", "medium")),
             min_confidence=_level(raw.get("min_confidence"), "medium", ("low", "medium", "high")),
@@ -130,15 +233,31 @@ class StandingRule:
         )
         if rule.scope == "until" and rule.expires_at is None:
             raise ValueError("scope 'until' needs expires_at")
+        # A rule says what it covers. With no selector at all (a bare id, or one whose keys are misspelt, which are
+        # ignored) it would approve every low-impact proposal: ``analyzer: "*"`` says so on purpose.
+        if not any(raw.get(key) for key in ("analyzer", "title_pattern", "title_exact", "action_pattern")):
+            raise ValueError('names no analyzer, title or action to match; for every analyzer, say analyzer: "*"')
         return rule
 
     @classmethod
     def from_record(cls, raw: dict[str, Any]) -> StandingRule:
-        """The inverse of :meth:`to_dict`, for rules read back from a store (any origin)."""
+        """The inverse of :meth:`to_dict`, for rules read back from a store (any origin).
+
+        Held to :meth:`from_dict`'s checks, since a stored row is no more trusted than the file: a pattern
+        :func:`check_pattern` refuses, or a rule with no selector (``to_dict`` always writes ``analyzer``, so a row
+        without one was not written by scout), raises :class:`ValueError` rather than matching everything."""
+        for key in ("title_pattern", "action_pattern"):
+            if raw.get(key):
+                check_pattern(str(raw[key]))
+        if not any(raw.get(key) for key in ("analyzer", "title_pattern", "title_exact", "action_pattern")):
+            raise ValueError("names no analyzer, title or action to match")
+        scope = raw.get("scope") or "analyzer"
+        if scope not in ("analyzer", "until"):
+            raise ValueError(f"scope must be analyzer or until, got {scope!r}")
         origin = raw.get("origin")
         return cls(
             rule_id=str(raw["rule_id"]),
-            scope=raw.get("scope") or "analyzer",
+            scope=scope,
             analyzer=str(raw.get("analyzer") or "*"),
             title_pattern=raw.get("title_pattern") or None,
             title_exact=raw.get("title_exact") or None,
@@ -285,7 +404,7 @@ class StandingApprovals:
         if scope == "until" and expires_at is None:
             raise ValueError("scope 'until' needs an expiry")
         if title_pattern:
-            re.compile(title_pattern)
+            check_pattern(title_pattern)
         rule = StandingRule(
             rule_id=f"api-{uuid4().hex[:8]}",
             scope=scope,
@@ -319,9 +438,15 @@ class StandingApprovals:
     def apply(self, rec: Recommendation, now: datetime | None = None) -> StandingRule | None:
         """Approve ``rec`` if a standing rule covers it. Never deploys."""
         rule = self.find_match(rec, now)
-        if rule is None or not rec.approve(rule_id=rule.rule_id, now=now):
+        if rule is None:
             return None
-        self.match_counts[rule.rule_id] = self.match_counts.get(rule.rule_id, 0) + 1
+        # find_match released the lock: approve only if the rule is still there, and hold the lock while approving so
+        # a remove() either lands first (nothing is approved) or after (the approval preceded the revocation).
+        with self._lock:
+            current = self._api_rules.get(rule.rule_id) or self._file_rules.get(rule.rule_id)
+            if current is not rule or not rec.approve(rule_id=rule.rule_id, now=now):
+                return None
+            self.match_counts[rule.rule_id] = self.match_counts.get(rule.rule_id, 0) + 1
         return rule
 
 

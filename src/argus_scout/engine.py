@@ -19,8 +19,15 @@ One :meth:`RecommendationEngine.run_cycle` per analysis cycle. For each hit (see
   approvals are applied right then, through :class:`StandingApprovals` and its guardrails: a proposal
   with high impact, or raised from a critical signal, is never auto-approved.
 
+- **Cooldown.** Otherwise, if the rule sets a ``cooldown`` and this key's newest retired recommendation was
+  retired as cleared less than that long ago, the hit is *cooling*: nothing is raised or refreshed, unless its
+  severity is above the retired one's. Only clearing starts a cooldown, never expiry or a rejection, and the
+  retired row is the record of it, so a restart keeps it.
+
 Then **expiry**: a *proposed* recommendation is retired, with the reason in the audit trail, when its
-rule was evaluated and the instance has been absent for longer than ``clear_grace``, or when it is past
+rule was evaluated and the instance has been absent for longer than the rule's ``clear_after`` (else
+``clear_grace``), counted from the later of its last hit and the last cycle the rule was unknown (an outage
+restarts the clock; see :meth:`~argus_scout.signals.Evaluation.settle`), or when it is past
 ``expires_at`` (``expires_after`` on the rule, else ``default_ttl``, counted from when the signal was
 last seen). A rule that couldn't be evaluated (Prometheus unknown) never clears anything; only
 ``expires_at`` can retire its proposals, so a long outage can't keep stale ones open forever.
@@ -41,21 +48,24 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 import structlog
+from argus_cortex import utc_now
 
 from argus_scout.approvals import StandingApprovals, guardrail_block
 from argus_scout.recommendations import Recommendation, Status
 from argus_scout.severity import Severity, rank
 from argus_scout.signals import Evaluation, SignalHit, further, peak_words
-from argus_scout.store.base import Store, StoreConflict
+from argus_scout.store.base import Store, StoreConflict, Verification
 
 log = structlog.get_logger()
 
 OPEN = (Status.DRAFT, Status.PROPOSED, Status.APPROVED)
 MAX_EVIDENCE = 10
 ENGINE = "engine"
+CLEARED = "signal cleared"
+"""How a retirement for a cleared signal's reason starts; only these start a cooldown."""
 
 
 @dataclass(frozen=True)
@@ -80,8 +90,13 @@ class CycleReport:
     retired: list[Recommendation] = field(default_factory=list)
     suppressed: list[SignalHit] = field(default_factory=list)
     """Hits not raised because their key was rejected (and hasn't escalated or aged out)."""
+    cooling: list[SignalHit] = field(default_factory=list)
+    """Hits not raised because their key's proposal retired as cleared within the rule's ``cooldown``."""
     unknown: dict[str, str] = field(default_factory=dict)
     """Rules that couldn't be evaluated this cycle, and why. Unknown, not clear."""
+    verdicts: list[Verification] = field(default_factory=list)
+    """Deployed recommendations whose watch was decided this cycle (filled by the analysis cycle's
+    :class:`~argus_scout.verify.Verifier`, never by the engine)."""
 
     @property
     def changed(self) -> bool:
@@ -100,6 +115,10 @@ class CycleReport:
             out.append(f"retired {rec.title}: {rec.retired_reason}")
         for hit in self.suppressed:
             out.append(f"suppressed (previously rejected) {hit.title}")
+        for hit in self.cooling:
+            out.append(f"cooling (cleared recently) {hit.title}")
+        for v in self.verdicts:
+            out.append(f"checked after deploy {v.rec_id}: {v.verdict} ({v.detail})")
         for rule, error in sorted(self.unknown.items()):
             out.append(f"unknown {rule}: {error}")
         return out
@@ -108,12 +127,8 @@ class CycleReport:
         return (
             f"{len(self.new)} new, {len(self.refreshed)} refreshed, {len(self.auto_approved)} auto-approved, "
             f"{len(self.retired)} retired, {len(self.suppressed)} suppressed by rejection, "
-            f"{len(self.unknown)} rules unknown"
+            f"{len(self.cooling)} cooling, {len(self.unknown)} rules unknown"
         )
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def _worst(hits: Iterable[SignalHit]) -> dict[str, SignalHit]:
@@ -134,7 +149,7 @@ class RecommendationEngine:
         store: Store,
         approvals: StandingApprovals | None,
         *,
-        clock: Callable[[], datetime] = _utc_now,
+        clock: Callable[[], datetime] = utc_now,
         clear_grace: timedelta = timedelta(hours=1),
         default_ttl: timedelta = timedelta(days=7),
     ) -> None:
@@ -154,8 +169,11 @@ class RecommendationEngine:
         """
         now = self.clock()
         report = CycleReport()
+        clear_after: dict[str, timedelta] = {}
+        unknown_at: dict[str, datetime] = {}
         if isinstance(hits, Evaluation):
             report.unknown = dict(hits.unknown)
+            clear_after, unknown_at = hits.clear_after, hits.unknown_at
             if evaluated is None:
                 evaluated = hits.evaluated
         by_key = _worst(hits)
@@ -181,6 +199,9 @@ class RecommendationEngine:
             if note is None and self._suppressed(hit, now):
                 report.suppressed.append(hit)
                 continue
+            if note is None and self._cooling(hit, now):
+                report.cooling.append(hit)
+                continue
             rec = self._propose(hit, now, note=note)
             report.new.append(rec)
             if rec.status == Status.APPROVED and rec.approval_source == "standing":
@@ -189,7 +210,7 @@ class RecommendationEngine:
         for rec in self.store.list_recommendations(Status.PROPOSED):
             if rec.key in by_key:
                 continue
-            reason = self._expiry_reason(rec, ran, now)
+            reason = self._expiry_reason(rec, ran, now, clear_after=clear_after, unknown_at=unknown_at)
             if reason and rec.retire(reason, now=now) and self._save(rec, Status.PROPOSED, by=ENGINE, reason=reason):
                 report.retired.append(rec)
 
@@ -273,6 +294,20 @@ class RecommendationEngine:
             return False
         return True
 
+    def _cooling(self, hit: SignalHit, now: datetime) -> bool:
+        if hit.cooldown is None:
+            return False
+        retired = self.store.recommendations_by_key(hit.key, Status.RETIRED)
+        if not retired or not retired[0].retired_reason.startswith(CLEARED):
+            return False
+        last = retired[0]
+        if now - last.updated_at >= hit.cooldown:
+            return False
+        if rank(hit.severity) > rank(last.severity):
+            log.info("engine.cooldown_escalated", key=hit.key, was=last.severity.value, now=hit.severity.value)
+            return False
+        return True
+
     def _propose(self, hit: SignalHit, now: datetime, *, note: str | None = None) -> Recommendation:
         evidence = [hit.evidence] if note is None else [note, hit.evidence]
         rejected = self.store.recommendations_by_key(hit.key, Status.REJECTED)
@@ -307,13 +342,25 @@ class RecommendationEngine:
                 rec = self.store.get_recommendation(rec.id) or rec
         return rec
 
-    def _expiry_reason(self, rec: Recommendation, ran: set[str], now: datetime) -> str | None:
+    def _expiry_reason(
+        self,
+        rec: Recommendation,
+        ran: set[str],
+        now: datetime,
+        *,
+        clear_after: dict[str, timedelta],
+        unknown_at: dict[str, datetime],
+    ) -> str | None:
         if rec.expires_at is not None and now >= rec.expires_at:
             return f"expired: unanswered since {rec.created_at:%Y-%m-%d %H:%M}Z, past its expiry"
         if rec.key and rec.analyzer in ran:
             seen = rec.last_seen_at or rec.updated_at
-            if now - seen > self.clear_grace:
-                return f"signal cleared: not seen since {seen:%Y-%m-%d %H:%M}Z"
+            outage = unknown_at.get(rec.analyzer)
+            since = max(seen, outage) if outage is not None else seen
+            if now - since > clear_after.get(rec.analyzer, self.clear_grace):
+                if since > seen:
+                    return f"{CLEARED}: not seen since {seen:%Y-%m-%d %H:%M}Z, answered without it since {since:%Y-%m-%d %H:%M}Z"
+                return f"{CLEARED}: not seen since {seen:%Y-%m-%d %H:%M}Z"
         return None
 
     # -- queries -----------------------------------------------------------------------------------------------

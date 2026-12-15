@@ -271,6 +271,49 @@ async def test_job_never_overlaps_itself():
     assert started == 2
 
 
+async def test_cancelling_a_run_now_caller_leaves_the_job_running():
+    clock = FakeClock(T0)
+    sched = make_scheduler(clock)
+    release, finished = asyncio.Event(), []
+
+    async def slow() -> None:
+        await release.wait()
+        finished.append(True)
+
+    sched.add("slow", slow, Every(3600))
+    caller = asyncio.create_task(sched.run_now("slow"))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    caller.cancel()  # the HTTP request that asked for it went away
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    release.set()
+    await sched.drain()
+    assert finished == [True] and sched.jobs["slow"].run_count == 1
+
+
+async def test_cancelling_a_draining_caller_leaves_the_jobs_running():
+    clock = FakeClock(T0)
+    sched = make_scheduler(clock)
+    release, finished = asyncio.Event(), []
+
+    async def slow() -> None:
+        await release.wait()
+        finished.append(True)
+
+    sched.add("slow", slow, Every(3600))
+    caller = asyncio.create_task(sched.tick(wait=True))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    caller.cancel()  # the HTTP request that asked for the tick went away
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    assert sched.jobs["slow"].running
+    release.set()
+    await sched.drain()
+    assert finished == [True] and sched.jobs["slow"].run_count == 1
+
+
 async def test_start_and_stop_with_real_loop():
     sched = Scheduler()
     ran = asyncio.Event()
@@ -541,3 +584,52 @@ async def test_json_poll_cleared_item_resolves_end_to_end(store):
     body = {"jobs": [{"summary": "laptop late"}]}
     await job()
     assert [e.summary for e in inbox.open()] == ["laptop late"]
+
+
+async def test_a_job_cancelled_before_it_starts_is_not_left_running():
+    clock, ran = FakeClock(T0), []
+    sched = make_scheduler(clock)
+    sched.add("j", recorder(clock, ran), Every(60))
+    assert await sched.tick() == ["j"]
+    task = sched._tasks["j"]
+    task.cancel()  # before its first step (as stop() can): _run's body never executes
+    await asyncio.gather(task, return_exceptions=True)
+    await asyncio.sleep(0)  # the done callback
+    assert not sched.jobs["j"].running and ran == []
+    assert sched.due() == ["j"]
+    assert await sched.run_now("j") and len(ran) == 1
+
+
+async def test_a_cancelled_copy_never_clears_the_flag_of_a_newer_one():
+    clock = FakeClock(T0)
+    sched = make_scheduler(clock)
+    gate = asyncio.Event()
+
+    async def job() -> None:
+        await gate.wait()
+
+    sched.add("j", job, Every(60))
+    first = sched._spawn("j")
+    callbacks_done = asyncio.Event()
+    # Done callbacks run in the order they were added, so this one runs after the scheduler's own.
+    first.add_done_callback(lambda _: callbacks_done.set())
+    first.cancel()
+    second = sched._spawn("j")  # a newer copy started before the old one's done callback ran
+    assert sched.jobs["j"].running and not callbacks_done.is_set()
+    await asyncio.wait_for(callbacks_done.wait(), timeout=2)  # the stale callback has now run
+    assert first.cancelled() and sched.jobs["j"].running
+    gate.set()
+    await second
+    await sched.drain()
+    assert not sched.jobs["j"].running
+
+
+async def test_a_stop_requested_before_the_loop_first_runs_is_honoured():
+    clock = FakeClock(T0)
+    sched = make_scheduler(clock)
+    task = sched.start()
+    sched.request_stop()  # the loop's coroutine hasn't taken a step yet
+    await asyncio.wait_for(task, timeout=2)  # returns at once instead of running on
+    assert task.done() and not task.cancelled()
+    assert sched.start() is not task  # and it can be started again
+    await sched.stop()

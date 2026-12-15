@@ -211,6 +211,16 @@ async def test_llm_error_falls_back_to_template(store):
     assert store.latest_report("morning").id == report.id
 
 
+@pytest.mark.parametrize("error", [TimeoutError("read timed out"), ValueError("bad JSON from the model")])
+async def test_a_generator_error_it_did_not_wrap_still_falls_back_to_template(store, error):
+    """compose() never raises for a model problem, even from a generator that doesn't raise LLMUnavailable."""
+    seed(store)
+    report = await narrator(store, FakeGenerator(error=error)).report("morning")
+    assert report.meta["path"] == "template" and report.meta["fallback_reason"] == "error"
+    assert str(error) in report.meta["error"] and "UPS on battery" in report.text
+    assert store.latest_report("morning").id == report.id
+
+
 async def test_no_model_and_no_llm_use_the_template(store):
     assert (await narrator(store).report("evening")).meta["fallback_reason"] == "no_llm"
     gen = FakeGenerator()
@@ -580,7 +590,7 @@ async def test_an_accepted_answer_has_no_rejection_meta(store):
 def test_clean_rejected_strips_control_and_format_characters():
     from argus_scout.narrative import clean_rejected
 
-    assert clean_rejected("a\r\nb\x00c‮d\te\x07") == "a\nbcd\te"
+    assert clean_rejected("a\r\nb\x00c\u202ed\te\x07") == "a\nbcd\te"
     assert clean_rejected("x" * 50, limit=10) == "x" * 9 + "…"
 
 
@@ -637,3 +647,12 @@ async def test_prompt_and_template_show_rates_in_the_common_unit(store, tmp_path
     assert f"all period now, {shown}, all day." in gen.prompts[0].user
     assert f"Energy: all period now, {shown}, all day." in report.text
     assert "minor units" not in gen.prompts[0].user + report.text
+
+
+def test_notes_stop_at_the_first_that_overflows_their_cap():
+    from argus_scout.narrative import Line
+
+    lines = [Line("notes", "a" * 40, 6, "important"), Line("notes", "b" * 5, 6, "minor"), Line("open", "x", 1)]
+    sel = select_lines(lines, 10_000, notes_chars=20)
+    assert [ln.ref for ln in sel.lines if ln.section == "notes"] == []  # never the minor note without the first
+    assert sel.omitted == {"notes": 2} and [ln.text for ln in sel.lines] == ["x"]

@@ -24,14 +24,14 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
       - run: uv build
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
           path: dist/
@@ -43,11 +43,11 @@ jobs:
       matrix:
         python-version: ["3.12", "3.13"]
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
       - name: Install wheel and smoke-test import
@@ -61,11 +61,11 @@ jobs:
     needs: test-install
     environment: testpypi
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           repository-url: https://test.pypi.org/legacy/
 
@@ -82,11 +82,11 @@ jobs:
     if: "!cancelled() && needs.test-install.result == 'success'"
     environment: pypi
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   release-tag:
     # The tag the image jobs build: the pushed one, or on a cortex dispatch the
@@ -96,8 +96,10 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       sha: ${{ steps.tag.outputs.sha }}
+      # true for vX.Y.Z alone: only a final release moves `latest`.
+      final: ${{ steps.tag.outputs.final }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'repository_dispatch'
       - id: tag
         env:
@@ -106,6 +108,8 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" != repository_dispatch ]; then
             echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
             echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then final=true; else final=false; fi
+            echo "final=$final" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           refs=$(git ls-remote --tags origin 'refs/tags/v*')
@@ -119,6 +123,7 @@ jobs:
           echo "Rebuilding $tag ($sha) for cortex $CORTEX_VERSION."
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "final=true" >> "$GITHUB_OUTPUT"  # the pattern above matches final releases only
 
   publish-image:
     runs-on: ubuntu-latest
@@ -129,27 +134,56 @@ jobs:
     permissions:
       contents: read
       packages: write
+    # One publish at a time, queued rather than cancelled, so a tag push and a
+    # cortex dispatch never race on `latest`. The newest check below then runs
+    # with every earlier publish finished.
+    concurrency:
+      group: publish-image-${{ github.repository }}
+      cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.release-tag.outputs.tag }}
           fetch-depth: 0 # hatch-vcs reads the tag from git history
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
+      # Re-resolved here, not trusted from release-tag: a newer final tag pushed
+      # since then must not lose `latest` to this run. Only the newest final
+      # release moves `latest`, and a dispatch for a tag that is no longer the
+      # newest pushes nothing (the newer tag's own run carries the new cortex).
+      - id: newest
+        env:
+          TAG: ${{ needs.release-tag.outputs.tag }}
+          FINAL: ${{ needs.release-tag.outputs.final }}
+        run: |
+          newest=$(git ls-remote --tags origin 'refs/tags/v*' \
+            | sed -n 's|.*refs/tags/\(v[0-9]*\.[0-9]*\.[0-9]*\)\(\^{}\)\{0,1\}$|\1|p' | sort -uV | tail -n1)
+          if [ "$FINAL" = true ] && [ "$TAG" = "$newest" ]; then latest=true; else latest=false; fi
+          if [ "$GITHUB_EVENT_NAME" = repository_dispatch ] && [ "$TAG" != "$newest" ]; then
+            echo "::notice::$TAG is no longer the newest release ($newest); its own run publishes that."
+            skip=true
+          else
+            skip=false
+          fi
+          { echo "latest=$latest"; echo "skip=$skip"; } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.newest.outputs.skip != 'true'
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: steps.newest.outputs.skip != 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@v6
+        if: steps.newest.outputs.skip != 'true'
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository_owner }}/argus-scout
           labels: org.opencontainers.image.revision=${{ needs.release-tag.outputs.sha }}
           tags: |
             type=semver,pattern={{version}},value=${{ needs.release-tag.outputs.tag }}
             type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-tag.outputs.tag }}
-            type=raw,value=latest
-      - uses: docker/build-push-action@v7
+            type=raw,value=latest,enable=${{ steps.newest.outputs.latest == 'true' }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        if: steps.newest.outputs.skip != 'true'
         with:
           context: .
           file: ./Dockerfile
@@ -167,6 +201,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: The image reports the tag's version
+        if: steps.newest.outputs.skip != 'true'
         # Compared as PEP 440 versions: a v0.3.0-rc1 tag reports 0.3.0rc1.
         env:
           IMAGE: ghcr.io/${{ github.repository_owner }}/argus-scout:${{ steps.meta.outputs.version }}
@@ -178,6 +213,7 @@ jobs:
             "import os; from pip._vendor.packaging.version import Version as V; exit(V(os.environ['GOT']) != V(os.environ['WANT']))" \
             || { echo "::error::The image reports $got, not $WANT"; exit 1; }
       - name: Push the checked image
+        if: steps.newest.outputs.skip != 'true'
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |

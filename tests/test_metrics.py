@@ -75,6 +75,19 @@ def make_app(store, tmp_path, *, tariff: Path | None = EXAMPLES / "tariff.yaml")
     return create_app(config, store=store, budget=budget, sources=Sources(), clock=lambda: NOW, run_scheduler=False)
 
 
+def test_tariff_countdown_is_elapsed_time_across_a_dst_change(store, tmp_path):
+    # Europe/London springs forward at 01:00 GMT on 2026-03-29: from 22:00 GMT the day before, solar_soak's 10:00
+    # BST start is 11 hours away, not the 12 a wall-clock difference gives.
+    config = parse_config(
+        {"files": {"tariff": str(EXAMPLES / "tariff.yaml")}, "schedule": {"timezone": "Europe/London"}}, tmp_path
+    )
+    at = datetime(2026, 3, 28, 22, 0, tzinfo=UTC)
+    app = create_app(config, store=store, sources=Sources(), clock=lambda: at, run_scheduler=False)
+    m = scrape(app)
+    assert m["scout_tariff_period"] == {(("period", "off_peak"), ("plan", "time_of_use")): 1}
+    assert m["scout_tariff_next_change_seconds"] == {(("next_period", "solar_soak"),): 11 * 3600}
+
+
 def test_metrics_families_from_a_seeded_store(store, tmp_path):
     m = scrape(make_app(store, tmp_path))
 
@@ -111,6 +124,18 @@ def test_metrics_families_from_a_seeded_store(store, tmp_path):
     assert m["scout_job_runs_total"][(("job_name", "analysis"),)] == 0
     assert (("job_name", "analysis"),) not in m["scout_job_last_success_timestamp_seconds"]
     assert m["scout_job_running"][job] == 0
+
+
+def test_one_failing_store_query_drops_only_its_own_family(store, tmp_path, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(store, "approval_counts", broken)
+    m = scrape(make_app(store, tmp_path))
+    assert "scout_approvals_total" not in m
+    assert m["scout_recommendations"][(("status", "approved"),)] == 2
+    assert m["scout_inbox_open_events"][(("severity", "critical"),)] == 1
+    assert (("verdict", "verified"),) in m["scout_verifications_total"]
 
 
 def test_tariff_absent_or_broken_reads_zero(store, tmp_path):
@@ -262,3 +287,21 @@ async def test_the_app_exports_the_analysis_cycles_evaluation(store, tmp_path):
         text = client.get("/metrics").text
     assert 'scout_signal_rule_up{rule="high-load"} 0.0' in text
     assert 'scout_signal_rule_hits{rule="high-load"}' not in text
+
+
+def test_a_tariff_that_fails_reports_zero_not_an_absent_series():
+    """``scout_tariff_loaded == 0`` must fire on a broken tariff: a source that raises reports 0, and a period
+    that can't be worked out leaves its families empty rather than dropping the loaded flag."""
+    from types import SimpleNamespace
+
+    from argus_scout.server.metrics import ScoutCollector
+
+    class Broken:
+        def get(self):
+            raise RuntimeError("tariff source broke")
+
+    m = samples(ScoutCollector(tariff=Broken()))
+    assert m["scout_tariff_loaded"] == {(): 0}
+    odd = SimpleNamespace(get=lambda: SimpleNamespace(plan=None))  # loads, but current_period can't use it
+    m = samples(ScoutCollector(tariff=odd))
+    assert m["scout_tariff_loaded"] == {(): 1} and "scout_tariff_period" not in m

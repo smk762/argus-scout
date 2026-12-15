@@ -145,7 +145,7 @@ async def test_query_builds_the_url_and_uses_the_guarded_fetch():
     assert parts.path == "/api/v1/query"
     assert parse_qs(parts.query) == {"query": ['up{job="node"}'], "time": [f"{T0.timestamp():.3f}"]}
     assert kwargs["method"] == "GET"
-    assert kwargs["allow_hosts"] == ["prometheus.lan:9090"]
+    assert kwargs["allow_hosts"] == ["http://prometheus.lan:9090"]
     assert kwargs["max_redirects"] == 0
 
 
@@ -250,6 +250,7 @@ RAW_SOCKET_USERS = {"channels/snapcast.py"}
 # configured host resolved once and checked with ``argus_cortex.net.check_url``, connected to those addresses only,
 # no redirects, no proxy, capped messages and timeouts (``tests/test_voice_channels.py``, ``test_mask_ws_*``).
 WEBSOCKET_USERS = {"channels/mask.py"}
+DYNAMIC_IMPORTS = {"import_module", "__import__"}
 
 
 def network_violations(rel: str, source: str) -> list[str]:
@@ -270,7 +271,8 @@ def network_violations(rel: str, source: str) -> list[str]:
             module = node.module or ""
             aliases = {a.name for a in node.names}
             names = {module} | {f"{module}.{a}" for a in aliases}
-            fetches = (module == "argus_cortex.net" and bool(aliases & (FETCH_NAMES | {"*"}))) or (
+            under_net = module == "argus_cortex.net" or module.startswith("argus_cortex.net.")  # as Import does
+            fetches = (under_net and bool(aliases & (FETCH_NAMES | {"*"}))) or (
                 module == "argus_cortex" and bool(aliases & {"net", "*"})
             )
         elif isinstance(node, ast.Attribute):
@@ -285,6 +287,22 @@ def network_violations(rel: str, source: str) -> list[str]:
             found.append(f"{rel}:{node.lineno} imports {sorted(bad)}")
         if rel not in WEBSOCKET_USERS and {n for n in names if n.split(".")[0] == "websockets"}:
             found.append(f"{rel}:{node.lineno} opens WebSockets")
+    # Dynamic imports and attributes named by a string get round every check above, so they fail closed: no module
+    # imports by name at all (none needs to), and none names a fetch or raw-socket call in a string.
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        called = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
+        if called in DYNAMIC_IMPORTS:
+            found.append(f"{rel}:{node.lineno} imports by name ({called})")
+        elif called in {"getattr", "hasattr", "setattr"} and len(node.args) >= 2:
+            name = node.args[1]
+            text = name.value if isinstance(name, ast.Constant) and isinstance(name.value, str) else None
+            if text in FETCH_NAMES and rel not in FETCHERS:
+                found.append(f"{rel}:{node.lineno} fetches over the network ({called} {text!r})")
+            elif text in RAW_SOCKET_CALLS and rel not in RAW_SOCKET_USERS:
+                found.append(f"{rel}:{node.lineno} opens raw sockets ({called} {text!r})")
     if rel not in RAW_SOCKET_USERS:
         calls = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr in RAW_SOCKET_CALLS} | {
             n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id in RAW_SOCKET_CALLS
@@ -309,6 +327,8 @@ def test_no_module_contacts_hosts_directly():
         "from argus_cortex.net import fetch",
         "from argus_cortex.net import afetch as get",
         "from argus_cortex.net import *",
+        "from argus_cortex.net.client import fetch\nfetch(url)",
+        "from argus_cortex.net.client import *",
         "from argus_cortex import net",
         "import argus_cortex.net",
         "client.afetch(url)",
@@ -319,6 +339,11 @@ def test_no_module_contacts_hosts_directly():
         "import socket",
         "from websockets import client",
         "await asyncio.open_connection(host, 1705)",
+        'importlib.import_module("argus_cortex.net")',
+        "from importlib import import_module\nimport_module(name)",
+        '__import__("httpx")',
+        'getattr(socket_module, "create_connection")(addr)',
+        'getattr(net, "afetch")(url)',
     ],
 )
 def test_network_check_catches_every_import_form(source):

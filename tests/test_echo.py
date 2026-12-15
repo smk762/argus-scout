@@ -122,7 +122,7 @@ async def test_request_and_response_follow_the_contract():
     assert audio.text == "Good morning."
     # Only the echo host is allowed, a POST is never redirected, the reply is bounded, and warm means `timeout`.
     call = echo.calls[1]
-    assert call["allow_hosts"] == ["echo:8000"] and call["max_redirects"] == 0
+    assert call["allow_hosts"] == ["http://echo:8000"] and call["max_redirects"] == 0
     assert call["max_bytes"] == int(ECHO.max_seconds * 24000 * 4)
     assert call["timeout"] == call["deadline"] == ECHO.timeout
 

@@ -29,11 +29,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 import structlog
+from argus_cortex import utc_now
 
 from argus_scout.channels.base import Delivery
 from argus_scout.channels.dispatcher import Dispatcher, DispatchReport
 from argus_scout.config import DeliveryConfig
-from argus_scout.scheduler import Clock, utc_now
+from argus_scout.scheduler import Clock
 from argus_scout.store.base import Report, Store
 
 log = structlog.get_logger(__name__)

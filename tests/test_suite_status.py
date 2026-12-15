@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -158,18 +159,75 @@ async def test_a_reading_asks_only_the_configured_prometheus_with_read_only_inst
         parts = urlsplit(url)
         assert f"{parts.scheme}://{parts.netloc}" == BASE and parts.path == "/api/v1/query"
         assert kwargs["method"] == "GET" and kwargs["max_redirects"] == 0
-        assert kwargs["allow_hosts"] == ["prometheus.lan:9090"]
+        assert kwargs["allow_hosts"] == ["http://prometheus.lan:9090"]
+
+
+NETWORK_PACKAGES = {"httpx", "socket", "urllib3", "requests", "aiohttp", "websockets"}
+NETWORK_MODULES = ("argus_cortex.net", "urllib.request", "http.client")
+
+
+DYNAMIC_IMPORTS = {"import_module", "__import__"}
+
+
+def network_imports(source: str) -> set[str]:
+    """Every module ``source`` imports that is a network client. ``from pkg import name`` counts as both ``pkg``
+    and ``pkg.name``, so ``from argus_cortex import net`` is caught as well as ``import argus_cortex.net``.
+
+    An import by name (``importlib.import_module``, ``__import__``) could load anything, so it fails closed: it is
+    reported as ``<import_module>`` or ``<__import__>`` whatever it names. The suite modules need neither."""
+    names: set[str] = set()
+    dynamic: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            names |= {module} | {f"{module}.{a.name}" for a in node.names}
+        elif isinstance(node, ast.Call):
+            func = node.func
+            called = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
+            if called in DYNAMIC_IMPORTS:
+                dynamic.add(f"<{called}>")
+    return dynamic | {
+        n
+        for n in names
+        if n.split(".")[0] in NETWORK_PACKAGES or any(n == m or n.startswith(m + ".") for m in NETWORK_MODULES)
+    }
+
+
+def suite_modules() -> list[str]:
+    """Every module of the suite-status code: any file under src/ whose name says ``suite``, so one added or
+    renamed later is checked without editing this list."""
+    return sorted(p.relative_to(SRC).as_posix() for p in SRC.rglob("*suite*.py"))
 
 
 def test_the_suite_modules_have_no_network_client_of_their_own():
     """Scout never probes a service: the suite code may reach the network only through PrometheusClient."""
-    for rel in ("suite.py", "sources/suite_status.py"):
-        tree = ast.parse((SRC / rel).read_text())
-        modules = {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)} | {
-            a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names
-        }
-        assert not {m for m in modules if m.split(".")[0] in {"httpx", "socket", "urllib3", "requests", "aiohttp"}}
-        assert "argus_cortex.net" not in modules and "urllib.request" not in modules, rel
+    modules = suite_modules()
+    assert {"suite.py", "sources/suite_status.py"} <= set(modules)  # found, so the check can't pass empty
+    for rel in modules:
+        assert network_imports((SRC / rel).read_text()) == set(), rel
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from argus_cortex import net",
+        "from argus_cortex.net import afetch",
+        "import argus_cortex.net.client",
+        "from urllib import request",
+        "from http import client",
+        "import http.client",
+        "from httpx import AsyncClient",
+        "import socket",
+        'importlib.import_module("requests")',
+        "from importlib import import_module\nimport_module(name)",
+        '__import__("urllib.request")',
+    ],
+)
+def test_the_network_import_check_bites(source):
+    assert network_imports(source)
+    assert network_imports("from argus_cortex import peers\nfrom urllib.parse import urlsplit\nimport ast") == set()
 
 
 # --- states ----------------------------------------------------------------------------------------------------
@@ -230,6 +288,11 @@ async def test_a_service_that_is_no_longer_a_target_is_down_then_forgotten():
     assert (service.state, service.held, service.detail) == ("down", True, "no longer a scrape target")
     (event,) = suite_events(status, CFG)
     assert event.summary == "lens on alpha is down" and "Last version seen: 0.14.2" in event.body_md
+    assert event.body_md.startswith("No longer a scrape target for at least")
+    # The detail is quoted as it is: only its first letter is raised (str.capitalize would lower the rest).
+    shouting = replace(status, services=(replace(service, detail="HTTP 503 from Qdrant on Dragon:8080"),))
+    (event,) = suite_events(shouting, CFG)
+    assert event.body_md.startswith("HTTP 503 from Qdrant on Dragon:8080 for at least")
     # Past forget_after Prometheus's range no longer holds it: nothing is listed, and nothing is raised.
     forgotten = await reading(FakePrometheus())
     assert forgotten.services == () and suite_events(forgotten, CFG) == []
@@ -272,16 +335,19 @@ async def test_events_for_down_degraded_version_change_and_skew():
     events = by_condition(suite_events(await reading(prom), CFG))
     assert {k: [e.summary for e in v] for k, v in events.items()} == {
         "down": ["forge on alpha is down"],
-        "health": ["curator on alpha is degraded", "mask on alpha is still starting"],
+        "health": ["curator on alpha is not healthy", "mask on alpha is not healthy"],
         "version": ["lens on alpha changed version from 0.14.2 to 0.15.0"],
-        "skew": ["lens runs different versions: 0.14.2 on beta, 0.15.0 on alpha"],
+        "skew": ["lens runs different versions"],
     }
+    assert events["skew"][0].body_md.endswith(": 0.14.2 on beta, 0.15.0 on alpha.")
     assert {k: v[0].severity for k, v in events.items()} == {
         "down": Severity.WARNING,
         "health": Severity.WARNING,
         "version": Severity.INFO,
         "skew": Severity.NOTICE,
     }
+    curator, mask = events["health"]
+    assert curator.body_md.startswith("It is degraded: ") and mask.body_md.startswith("It is still starting: ")
     every = [e for found in events.values() for e in found]
     assert all(e.source == "suite" and e.event_id.startswith("suite:") for e in every)
     assert len({e.event_id for e in every}) == len(every)
@@ -309,7 +375,9 @@ async def test_ids_and_summaries_are_stable_while_a_condition_lasts():
 
     first = suite_events(await reading(down()), CFG)
     later = suite_events(await read_once(CFG, client=down().client, now=NOW + timedelta(hours=3)), CFG)
-    assert [(e.event_id, e.fingerprint) for e in first] == [(e.event_id, e.fingerprint) for e in later]
+    assert [e.payload["condition"] for e in first] == ["down"]  # there is a condition to be stable
+    same = [(e.event_id, e.fingerprint, e.summary, e.body_md) for e in first]
+    assert same == [(e.event_id, e.fingerprint, e.summary, e.body_md) for e in later]
     # A second deploy is a new event; the same one is the same event.
     v2 = FakePrometheus().service("lens", "alpha", version="0.15.0", recent=("0.14.2",))
     v3 = FakePrometheus().service("lens", "alpha", version="0.16.0", recent=("0.15.0",))

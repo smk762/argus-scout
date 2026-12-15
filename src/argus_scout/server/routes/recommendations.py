@@ -20,8 +20,12 @@ guardrails block (high impact, critical signal) gets a ``422`` with the reason, 
 asked for one compound decision, and half of it (approved, but nothing like it will be) would be a surprise. The
 response carries the new rule as ``standing_rule``; the rule records ``created_by``.
 
-There is no route past ``approved``: recording that a person carried a recommendation out (``deployed``,
-``retired``) is left out of v0.1, and scout itself never deploys anything.
+**A person carried it out.** ``POST /api/recommendations/{id}/deployed`` with ``{by, note, revision}`` records
+that a person did what an *approved* recommendation said (anything else is a ``409``), at the revision they
+viewed, through the same guards and transaction as a decision. It is the only caller of
+:meth:`~argus_scout.recommendations.Recommendation.mark_deployed`. Scout itself never deploys anything; it then
+only watches whether the signal cleared (:mod:`argus_scout.verify`), and ``GET /api/recommendations/{id}``
+carries that watch as ``verification``.
 """
 
 from __future__ import annotations
@@ -36,7 +40,7 @@ from argus_scout.config import ServerConfig
 from argus_scout.recommendations import Recommendation, Status
 from argus_scout.server.deps import get_runtime
 from argus_scout.server.guards import read_json, write_auth
-from argus_scout.server.routes.models import ApproveBody, DecisionBody
+from argus_scout.server.routes.models import ApproveBody, DecisionBody, DeployedBody
 from argus_scout.store.base import StaleRecommendation, Store, StoreConflict, Transition
 
 LIST_LIMIT = 500
@@ -64,7 +68,12 @@ def transition_dict(t: Transition) -> dict[str, Any]:
 
 
 def with_history(store: Store, rec: Recommendation) -> dict[str, Any]:
-    return {**rec.to_dict(), "history": [transition_dict(t) for t in store.recommendation_history(rec.id)]}
+    verification = store.get_verification(rec.id)
+    return {
+        **rec.to_dict(),
+        "history": [transition_dict(t) for t in store.recommendation_history(rec.id)],
+        "verification": verification.to_dict() if verification is not None else None,
+    }
 
 
 def write_router(server: ServerConfig) -> APIRouter:
@@ -146,6 +155,38 @@ def write_router(server: ServerConfig) -> APIRouter:
     @router.post("/{rec_id}/reject", dependencies=[Depends(write_auth(server))])
     async def reject(rec_id: str, request: Request) -> dict[str, Any]:
         return await decide(request, rec_id, approve=False)
+
+    @router.post("/{rec_id}/deployed", dependencies=[Depends(write_auth(server))])
+    async def deployed(rec_id: str, request: Request) -> dict[str, Any]:
+        """A person recording that they carried an approved recommendation out."""
+        runtime = get_runtime(request)
+        body: DeployedBody = await read_json(request, DeployedBody)
+
+        def change(rec: Recommendation) -> None:
+            if not rec.mark_deployed(now=runtime.inbox.now()):
+                raise NotDecidable(
+                    f"recommendation {rec_id!r} is {rec.status.value}; only an approved one can be recorded deployed"
+                )
+
+        def apply() -> dict[str, Any]:
+            try:
+                rec = runtime.store.update_recommendation(
+                    rec_id, change, expected_revision=body.revision, by=body.by, reason=body.note
+                )
+            except NotDecidable as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from None
+            except StaleRecommendation:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"recommendation {rec_id!r} changed since you viewed it (revision {body.revision}); reload",
+                ) from None
+            except StoreConflict as exc:
+                raise HTTPException(status_code=409, detail=f"{exc}; reload and try again") from None
+            if rec is None:
+                raise HTTPException(status_code=404, detail=f"no recommendation {rec_id!r}")
+            return with_history(runtime.store, rec)
+
+        return await run_in_threadpool(apply)
 
     return router
 

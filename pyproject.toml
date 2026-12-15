@@ -10,6 +10,19 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
 authors = [{ name = "smk762" }]
+keywords = [
+    "homelab",
+    "telemetry",
+    "monitoring",
+    "observability",
+    "prometheus",
+    "promql",
+    "briefings",
+    "recommendations",
+    "self-hosted",
+    "infrastructure",
+    "argus",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -21,7 +34,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "argus-cortex[remote]>=0.16.1,<0.17",
+    "argus-cortex[remote]>=0.20.0,<0.21",
     "pydantic>=2.6",
     "pyyaml>=6.0",
     "structlog>=24.0",
@@ -36,7 +49,15 @@ snapcast = ["numpy>=1.26"]
 mask = ["numpy>=1.26", "websockets>=15.0"]
 # httpx2 backs starlette's TestClient: starlette >=1.3 deprecated the httpx path
 # and raises when neither client is installed, so testing the server needs it.
-dev = ["argus-scout[server,snapcast,mask]", "pytest>=8.0", "pytest-asyncio>=0.23", "ruff==0.15.16", "httpx2>=2.7"]
+# hypothesis runs the property tests and the stateful models (tests/test_properties.py, tests/test_*_model.py).
+dev = [
+    "argus-scout[server,snapcast,mask]",
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "ruff==0.15.16",
+    "httpx2>=2.7",
+    "hypothesis>=6.100",
+]
 
 [project.scripts]
 argus-scout = "argus_scout.cli:app"
@@ -55,7 +76,11 @@ snapcast = "argus_scout.channels.snapcast:SnapcastChannel"
 mask = "argus_scout.channels.mask:MaskChannel"
 
 [project.urls]
+Homepage = "https://dragonhound.dev/packages/scout/"
+Documentation = "https://docs.dragonhound.dev/packages/scout/"
 Repository = "https://github.com/smk762/argus-scout"
+Issues = "https://github.com/smk762/argus-scout/issues"
+"Argus suite" = "https://dragonhound.dev/#suite"
 
 [tool.hatch.version]
 source = "vcs"

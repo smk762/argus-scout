@@ -4,8 +4,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from argus_scout.events import SPEECH_MAX, SUMMARY_MAX, StatusEvent
-from argus_scout.inbox import Inbox, InvalidEvent, Outcome, parse_envelope
+from argus_scout.events import SPEECH_MAX, SUMMARY_MAX, StatusEvent, parse_dt
+from argus_scout.inbox import Inbox, InvalidEvent, Outcome, normalise, parse_envelope
 from argus_scout.severity import Severity
 from argus_scout.store import SqliteStore
 
@@ -170,7 +170,7 @@ def test_parse_envelope_coerces():
 
 
 def test_speech_is_cleaned_capped_and_kept_apart_from_speakable(inbox):
-    event = parse_envelope(env(speech="The disk\x1b[31m is\x00 nearly‮\n full.  "))
+    event = parse_envelope(env(speech="The disk\x1b[31m is\x00 nearly\u202e\n full.  "))
     assert event.speech == "The disk [31m is nearly full."  # control and format characters gone, one line
     assert event.speakable is True and event.spoken == "The disk [31m is nearly full."
     long = parse_envelope(env(speech="word " * 400)).speech
@@ -194,3 +194,68 @@ def test_speech_is_not_identity(inbox):
     assert stored.speech == "Disk three is almost full"  # the latest wording is what gets said
     assert StatusEvent.from_dict(stored.to_dict()).speech == stored.speech  # survives the store's round trip
     assert inbox.ingest(env("disk-2", speech="Another phrasing")).outcome is Outcome.DUPLICATE
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [("false", False), ("0", False), ("No", False), (" off ", False), ("true", True), (1, True)]
+)
+def test_from_dict_reads_text_flags_as_meant(value, expected):
+    from argus_scout.events import StatusEvent
+
+    raw = {"source": "nas", "summary": "x", "speakable": value, "requires_ack": value, "quiet_exempt": value}
+    event = StatusEvent.from_dict(raw)
+    assert (event.speakable, event.requires_ack, event.quiet_exempt) == (expected, expected, expected)
+    assert StatusEvent.from_dict({"source": "nas", "summary": "x", "speakable": "maybe"}).speakable is True
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "javascript:alert(1)",
+        " JavaScript:alert(1)",
+        "data:text/html,<script>x</script>",
+        "ftp://host/file",
+        "/relative/path",
+        "https://ok.example/a b",
+        "https://ok.example/\x00",
+        "https://" + "a" * 2048,
+        42,
+        {"href": "https://ok.example"},
+        ["https://ok.example"],
+    ],
+)
+def test_a_link_that_is_not_an_http_url_is_dropped(link):
+    event = StatusEvent.from_dict({"source": "ci", "summary": "Build failed", "link": link})
+    assert event.link is None
+    event.link = link  # a source building the dataclass directly is cleaned on ingest
+    assert normalise(event, now=datetime(2026, 6, 1, tzinfo=UTC)).link is None
+
+
+def test_an_http_link_is_kept_trimmed():
+    event = StatusEvent.from_dict({"source": "ci", "summary": "x", "link": "  https://ci.example/run/7  "})
+    assert event.link == "https://ci.example/run/7"
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), 1e300, -(10**20)])
+def test_parse_dt_refuses_an_unusable_timestamp_with_value_error(value):
+    """A NaN, infinite or out-of-range number raises ValueError like bad text, never OverflowError or OSError, and
+    never ``None``: absent would read as "no expiry" for a rule's expires_at."""
+    with pytest.raises(ValueError, match="not a usable Unix timestamp"):
+        parse_dt(value)
+    assert parse_dt(0) == datetime(1970, 1, 1, tzinfo=UTC) and parse_dt(None) is None
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_parse_dt_refuses_a_bool(value):
+    """bool is an int to Python: True must not read as one second past the epoch."""
+    with pytest.raises(ValueError, match="not a date"):
+        parse_dt(value)
+
+
+def test_speech_keeps_joiners_and_drops_other_format_characters_without_a_space():
+    from argus_scout.events import clean_speech
+
+    family, persian = "\U0001f468\u200d\U0001f469", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"
+    assert clean_speech(f"{family} and {persian}") == f"{family} and {persian}"  # ZWJ and ZWNJ kept
+    assert clean_speech("co\u00adoperate x\u200by \u202eabc\u202c") == "cooperate xy abc"  # no word split
+    assert clean_speech("a\tb\x00c\r\nd") == "a b c d"  # controls are still a space

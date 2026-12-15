@@ -1,6 +1,6 @@
 """The HTTP security boundary: walk every route and prove each write is guarded, structurally and by request.
 
-The CLAUDE.md "Must never happen" row on unguarded state-changing routes points here. A new POST/PUT/PATCH/DELETE
+The INVARIANTS.md row on unguarded state-changing routes points here. A new POST/PUT/PATCH/DELETE
 route without ``write_auth`` (or the push route's ``source_auth``) fails ``test_every_write_route_is_guarded``,
 and the request tests below are driven by the same walk, so a new write route is exercised automatically.
 """
@@ -62,7 +62,7 @@ def write_routes(app: FastAPI) -> list[tuple[str, str]]:
 def test_every_write_route_is_guarded(store, tmp_path, read_only):
     app = make_app(store, tmp_path, read_only=read_only)
     assert unguarded_routes(app, read_only=read_only) == []
-    assert len(write_routes(app)) == 7, "the walk found a different set of write routes: update the tests"
+    assert len(write_routes(app)) == 8, "the walk found a different set of write routes: update the tests"
 
 
 def test_walker_flags_an_unguarded_route(store, tmp_path):

@@ -51,16 +51,17 @@ import re
 import unicodedata
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 from zoneinfo import ZoneInfo
 
 import structlog
+from argus_cortex import utc_now
 
 from argus_scout.budget import DailyBudget
 from argus_scout.config import ScoutConfig, SuiteStatusSource, resolve_max_tokens
 from argus_scout.engine import RecommendationEngine, Rejection
-from argus_scout.events import StatusEvent
+from argus_scout.events import StatusEvent, parse_dt
 from argus_scout.gpu import narrative_guard
 from argus_scout.inbox import EventGroup, Inbox
 from argus_scout.llm import (
@@ -76,12 +77,13 @@ from argus_scout.llm import (
 from argus_scout.memory import Memory, MemoryPathError, Note, render_rejection
 from argus_scout.persona import DEFAULT_PERSONA, Persona, PersonaFile
 from argus_scout.recommendations import Recommendation, Status
-from argus_scout.scheduler import Clock, utc_now
+from argus_scout.scheduler import Clock
 from argus_scout.severity import Severity, rank
 from argus_scout.sources.base import SourceError
-from argus_scout.store.base import Report, Store
+from argus_scout.store.base import Report, Store, Verification
 from argus_scout.suite import SuiteStatus, render_report, spoken_summary, worst_severity
 from argus_scout.tariff import TariffFile, current_period, format_rate, next_period_change
+from argus_scout.verify import NOT_FIXED
 
 if TYPE_CHECKING:
     from argus_cortex.gpu import GpuCoordinator
@@ -125,6 +127,7 @@ SECTIONS: dict[str, str] = {
     "items": "Open status items",
     "proposed": "Recommendations awaiting a decision",
     "approved": "Approved recommendations (approved only: a person carries them out)",
+    "checked": "Checked after deploy: did the signal clear?",
     "rejected": "Rejected by a person: do not propose again or argue with the reason",
     "tariff": "Energy tariff",
     "notes": "Operator notes",
@@ -170,6 +173,9 @@ warning, critical and needs-ack item is whole, however short (a real 156-charact
 items was once refused by a 160-character floor)."""
 MIN_EMPTY_NARRATIVE_CHARS = 20
 """The shortest answer accepted when there is nothing to report: one short sentence saying so."""
+
+CHECKED_LOOKBACK = timedelta(days=1)
+"""How far back the first report of a kind looks for verdicts after deploy."""
 
 # Priority tiers: lower is kept first when the prompt has to be cut.
 _SEVERITY_TIER = {Severity.CRITICAL: 1, Severity.WARNING: 2, Severity.NOTICE: 4, Severity.INFO: 5}
@@ -240,13 +246,36 @@ class Facts:
     rejections: list[Rejection] = field(default_factory=list)
     tariff: TariffFact | None = None
     notes: list[Note] = field(default_factory=list)
+    checked: list[Checked] = field(default_factory=list)
+    """Deployed recommendations whose watch (:mod:`argus_scout.verify`) was decided since the last report of this
+    kind."""
 
     @property
     def empty(self) -> bool:
-        """Nothing to report: no open items (and, outside a status update, no recommendations)."""
+        """Nothing to report: no open items (and, outside a status update, no recommendations or verdicts)."""
         if self.kind == "status":
             return not self.groups
-        return not (self.groups or self.proposed or self.approved)
+        return not (self.groups or self.proposed or self.approved or self.checked)
+
+
+@dataclass(frozen=True)
+class Checked:
+    """A deployed recommendation and its verdict."""
+
+    rec: Recommendation
+    verification: Verification
+
+    @property
+    def ref(self) -> str:
+        return f"check:{self.rec.id}"
+
+    @property
+    def not_fixed(self) -> bool:
+        return self.verification.verdict == NOT_FIXED
+
+    def line(self) -> str:
+        verdict = (self.verification.verdict or "").replace("_", " ")
+        return f"[{verdict}] {self.rec.title}: {self.verification.detail}"
 
 
 @dataclass(frozen=True)
@@ -302,6 +331,10 @@ def fact_lines(facts: Facts) -> list[Line]:
     if "approved" in sections:
         for rec in sorted(facts.approved, key=lambda r: (-rank(r.severity), -r.updated_at.timestamp())):
             lines.append(Line("approved", _rec_line(rec), _SEVERITY_TIER[rec.severity] + 1, rec.id))
+    if "checked" in sections:
+        for check in sorted(facts.checked, key=lambda c: not c.not_fixed):
+            tier = _SEVERITY_TIER[Severity.WARNING] if check.not_fixed else _SEVERITY_TIER[Severity.NOTICE]
+            lines.append(Line("checked", check.line(), tier, check.ref))
     if "rejected" in sections:
         for rej in facts.rejections:
             lines.append(Line("rejected", render_rejection(rej), _REJECTION_TIER, rej.rec_id))
@@ -334,11 +367,13 @@ def select_lines(lines: list[Line], budget_chars: int, *, notes_chars: int | Non
     """
     order = sorted(range(len(lines)), key=lambda i: (lines[i].tier, i))
     used, notes_used, kept = 0, 0, set()
+    notes_full = False
     for i in order:
         line = lines[i]
         cost = len(line.text) + 3  # "- " and a newline
         if line.section == "notes" and notes_chars is not None:
-            if notes_used + cost > notes_chars:
+            if notes_full or notes_used + cost > notes_chars:
+                notes_full = True  # the notes stop at the first that doesn't fit, as everything else does
                 continue  # notes are last in priority; a note over its own cap drops only notes
             notes_used += cost
         if used + cost > budget_chars:
@@ -571,6 +606,13 @@ def must_mention(facts: Facts) -> list[EventGroup]:
     return [g for g in facts.groups if rank(g.latest.severity) >= rank(Severity.WARNING) or g.latest.requires_ack]
 
 
+def must_mention_checks(facts: Facts) -> list[Checked]:
+    """The verdicts no briefing may drop: every ``not_fixed`` (the advice was carried out, and the signal is back)."""
+    if "checked" not in KIND_SECTIONS.get(facts.kind, tuple(SECTIONS)):
+        return []
+    return [c for c in facts.checked if c.not_fixed]
+
+
 def must_mention_recs(facts: Facts) -> list[Recommendation]:
     """The open recommendations (proposed or approved) no briefing may drop: those at ``warning`` or above. A status
     update lists no recommendations (:data:`KIND_SECTIONS`), so it has none."""
@@ -608,6 +650,7 @@ def required(facts: Facts, shown: Collection[str] | None = None) -> list[Require
     the prompt), only those: the model is never held to a fact it wasn't given."""
     found = [Required(g.latest.event_id, g.latest.severity, item_words(g)) for g in must_mention(facts)]
     found += [Required(r.id, r.severity, rec_words(r)) for r in must_mention_recs(facts)]
+    found += [Required(c.ref, Severity.WARNING, rec_words(c.rec)) for c in must_mention_checks(facts)]
     if shown is not None:
         found = [r for r in found if r.ref in shown]
     found.sort(key=lambda r: -rank(r.severity))  # stable: items before recommendations within a severity
@@ -641,22 +684,30 @@ SMALL_COUNT = 12
 """Whole numbers up to this pass the number check unsupported: counts and ordinals ("two items", "first")."""
 NUMBER_TOLERANCE = 0.05
 """How far a number may sit from a fact's and still match it: rounding ("1.8 kW" for 1813 W, "about 1.3 USD")."""
-_NUMBER = re.compile(r"(?<![\w.])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\d,])|(?<![\w.])\d+(?:\.\d+)?")
+_NUMBER = re.compile(r"(?<![\w.])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?!\d|,\d)|(?<![\w.])\d+(?:\.\d+)?")
 _CRITICAL = re.compile(r"\bcritical(?:ly)?\b", re.IGNORECASE)
 _NEGATION = re.compile(r"\b(?:no|not|nothing|none|without|never|neither|nor|isn't|aren't|wasn't|weren't)\b")
 
 
+def _written_numbers(text: str) -> list[tuple[str, float]]:
+    """Each number in ``text`` as written (spelled-out ones as digits) and its value."""
+    return [(m.group(0), float(m.group(0).replace(",", ""))) for m in _NUMBER.finditer(numbers_to_digits(text))]
+
+
 def numbers_in(text: str) -> list[float]:
     """The numbers in ``text``, spelled-out ones (0-999) included: ``1,234`` is 1234, ``10:35`` is 10 and 35."""
-    return [float(m.group(0).replace(",", "")) for m in _NUMBER.finditer(numbers_to_digits(text))]
+    return [value for _, value in _written_numbers(text)]
 
 
 def _supported(value: float, known: Collection[float]) -> bool:
     if value.is_integer() and 0 <= value <= SMALL_COUNT:
         return True
     for fact in known:
-        for candidate in (fact, fact / 1000, fact * 1000):  # W and kW, ms and s, and back
-            if abs(value - candidate) <= NUMBER_TOLERANCE * max(abs(candidate), 1.0):
+        for scale in (1.0, 1 / 1000, 1000.0):  # W and kW, ms and s, and back
+            candidate = fact * scale
+            # The floor near zero is ±NUMBER_TOLERANCE, smaller for a fact scaled down (12 → 0.012 must not vouch
+            # for any small number) and never larger for one scaled up (0 → 0 must not vouch for anything up to 50).
+            if abs(value - candidate) <= NUMBER_TOLERANCE * max(abs(candidate), min(scale, 1.0)):
                 return True
     return False
 
@@ -666,11 +717,9 @@ def unsupported_numbers(text: str, facts: Facts) -> list[str]:
     facts are every fact line, shown to the model or not: a true number is never refused for being cut."""
     known = {n for line in fact_lines(facts) for n in numbers_in(line.text)}
     out: list[str] = []
-    for value in numbers_in(text):
-        if not _supported(value, known):
-            label = f"{value:g}"
-            if label not in out:
-                out.append(label)
+    for label, value in _written_numbers(text):
+        if not _supported(value, known) and label not in out:
+            out.append(label)
     return out
 
 
@@ -799,11 +848,13 @@ def render_template(facts: Facts, persona: Persona, *, reason: str = "") -> str:
     recommendation :func:`must_mention_recs` names is listed, uncapped."""
     lines = fact_lines(facts)
     keep = {g.latest.event_id for g in must_mention(facts)} | {r.id for r in must_mention_recs(facts)}
+    keep |= {c.ref for c in must_mention_checks(facts)}
     out = [f"{TITLES.get(facts.kind, 'Report')}, {facts.at:%a %d %b %H:%M}."]
     headings = {
         "items": "Needs attention:",
         "proposed": "Awaiting a decision:",
         "approved": "Approved, for a person to carry out:",
+        "checked": "Checked after deploy:",
         "rejected": "Not raising again (rejected):",
     }
     for key, heading in headings.items():
@@ -910,7 +961,28 @@ class Narrator:
                 period.name, period.rate, tariff.unit, tariff.currency, next_name, seconds, tariff.minor_digits
             )
         facts.notes = self.memory.notes()
+        if "checked" in KIND_SECTIONS.get(kind, tuple(SECTIONS)):
+            facts.checked = self.checked_since(kind, now)
         return facts
+
+    def checked_since(self, kind: str, now: datetime) -> list[Checked]:
+        """Verdicts decided since the last report of ``kind`` gathered its facts (or the last day, before the
+        first). That report's ``meta.checked_until``, not its ``generated_at``: a verdict decided while it was being
+        composed (a slow model call) is in neither its facts nor, counted from when it was stored, the next.
+        The window ends at ``now``, the instant stored as this report's ``checked_until``: a verdict decided after it
+        waits for the next report rather than landing in both."""
+        last = self.store.latest_report(kind)
+        since = now - CHECKED_LOOKBACK
+        if last is not None:
+            since = parse_dt(last.meta.get("checked_until")) or last.generated_at
+        found = []
+        for verification in self.store.verifications_since(since):
+            if verification.decided_at is None or verification.decided_at > now:
+                continue
+            rec = self.store.get_recommendation(verification.rec_id)
+            if rec is not None:
+                found.append(Checked(rec, verification))
+        return found
 
     def _sync_memory(self, rejections: list[Rejection]) -> str | None:
         try:
@@ -965,6 +1037,9 @@ class Narrator:
                 completion = await self.generator.generate(prompt, max_tokens=max_tokens, kind=self.budget_kind)
             except LLMUnavailable as exc:
                 reason, error = exc.reason, str(exc)
+            except Exception as exc:  # noqa: BLE001 — a generator that doesn't wrap its errors still falls back
+                log.warning("narrative.generator_failed", kind=kind, error=repr(exc))
+                reason, error = LLMUnavailable.reason, repr(exc)
             else:
                 meta |= {
                     "backend": completion.backend,
@@ -1056,6 +1131,10 @@ class Narrator:
         merged into the stored meta last (the status cycle passes the report's ``speakable`` this way)."""
         draft = await self.compose(kind, groups=groups, use_llm=use_llm, write_memory=not dry_run)
         draft.meta["trigger"] = trigger
+        if "checked" in KIND_SECTIONS.get(
+            kind, tuple(SECTIONS)
+        ):  # where the next report of this kind picks the verdicts up
+            draft.meta["checked_until"] = draft.at.astimezone(UTC).isoformat()
         draft.meta |= meta or {}
         at = self.clock()
         if dry_run:
@@ -1071,6 +1150,7 @@ def _worst_severity(facts: Facts) -> Severity:
     found = [g.latest.severity for g in facts.groups]
     if facts.kind != "status":
         found += [r.severity for r in (*facts.proposed, *facts.approved)]
+        found += [Severity.WARNING for c in facts.checked if c.not_fixed]
     return max(found, key=rank, default=Severity.INFO)
 
 
@@ -1107,6 +1187,7 @@ def _facts_meta(facts: Facts, lines: list[Line], omitted: dict[str, int]) -> dic
         "proposed": refs.get("proposed", []),
         "approved": refs.get("approved", []),
         "rejections": refs.get("rejected", []),
+        "checked": refs.get("checked", []),
         "notes": refs.get("notes", []),
         "tariff": facts.tariff.to_dict() if facts.tariff and "tariff" in refs else None,
         "omitted": omitted,
@@ -1199,6 +1280,7 @@ __all__ = [
     "MAX_REQUIRED",
     "Required",
     "must_mention",
+    "must_mention_checks",
     "must_mention_recs",
     "names",
     "rec_words",

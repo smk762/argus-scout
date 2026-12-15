@@ -350,12 +350,12 @@ def text_cfg(tmp_path, **kw) -> TextChannelConfig:
 async def test_text_channel_appends(tmp_path):
     cfg = text_cfg(tmp_path, file="{kind}/{date}.log")
     channel = TextChannel(cfg)
-    result = await channel.deliver(Delivery.from_report(report(text="Line one\x1b[31m red‮")))
+    result = await channel.deliver(Delivery.from_report(report(text="Line one\x1b[31m red\u202e")))
     assert result.ok
     path = tmp_path / "out" / "morning" / "2026-11-21.log"
     body = path.read_text()
     assert "report:1" in body and "Line one" in body
-    assert "\x1b" not in body and "‮" not in body
+    assert "\x1b" not in body and "\u202e" not in body
     await channel.deliver(Delivery.from_report(report(2, text="Second")))
     assert path.read_text().count("===") == 4
 
@@ -846,3 +846,223 @@ def test_text_clean_drops_format_characters_without_splitting_words():
     family = "\U0001f468\u200d\U0001f469"
     assert clean("co\u00adoperate \u202eabc\u202c x\u200by") == "cooperate abc xy"
     assert clean(f"{family} a\rb\tc\x00d\r\ne") == f"{family} a b    cd\ne"
+
+
+# --- dispatcher robustness (audit packs) ---------------------------------------------------------------------
+
+
+class _Boom:
+    def __getattr__(self, name):
+        def fail(*a, **kw):
+            raise RuntimeError("store hiccup")
+
+        return fail
+
+
+class _RaisingGates:
+    def voice(self, message, now):
+        raise RuntimeError("policy exploded")
+
+
+@pytest.mark.parametrize("broken", ["gates", "budget"])
+async def test_a_raising_gate_or_budget_holds_voice_and_text_still_goes(broken):
+    text, speaker = Recorder(), Speaker()
+    kw = {"gates": _RaisingGates(), "budget": None} if broken == "gates" else {"gates": OpenGates(), "budget": _Boom()}
+    dispatcher = Dispatcher([bound(text, "log"), bound(speaker, "kitchen")], synthesiser=FakeSynth(), **kw)
+    result = await dispatcher.deliver(Delivery.from_report(report()))
+    assert result.sent == ["log"]
+    assert result.get("kitchen").status == "suppressed" and not speaker.played
+    assert dispatcher._inflight == {}
+
+
+async def test_no_synthesiser_charges_no_tts_unit():
+    from argus_scout.budget import DailyBudget
+
+    budget = DailyBudget({"tts": 5, "speak": 5})
+    dispatcher = Dispatcher(
+        [bound(Recorder(), "log"), bound(Speaker(), "kitchen")],
+        synthesiser=NullSynthesiser(),
+        gates=OpenGates(),
+        budget=budget,
+    )
+    result = await dispatcher.deliver(Delivery.from_report(report()))
+    assert result.get("kitchen").detail == "no speech synthesiser"
+    assert budget.used("tts") == 0
+
+
+async def test_an_overlapping_forced_delivery_keeps_the_other_ones_claim():
+    gates: list[asyncio.Event] = []
+
+    class Slow(Recorder):
+        async def deliver(self, message):
+            self.got.append(message)
+            gate = asyncio.Event()
+            gates.append(gate)
+            await gate.wait()
+            return DeliveryResult(ok=True)
+
+    channel = Slow()
+    dispatcher = Dispatcher([bound(channel, "log")], gates=OpenGates())
+    message = Delivery.from_report(report())
+    first = asyncio.create_task(dispatcher.deliver(message))
+    forced = asyncio.create_task(dispatcher.deliver(message, force=True))
+    for _ in range(50):
+        if len(gates) == 2:
+            break
+        await asyncio.sleep(0)
+    assert len(gates) == 2
+    gates[0].set()
+    await first  # the first delivery is done; the forced one is still sending
+    again = await dispatcher.deliver(message)
+    assert again.get("log").status == "duplicate" and len(channel.got) == 2
+    gates[1].set()
+    await forced
+    assert dispatcher._inflight == {}
+
+
+async def test_concurrent_deliveries_never_speak_past_the_daily_speak_cap():
+    """The speak unit is reserved before synthesis: two deliveries racing for the last one speak once."""
+    from argus_scout.budget import DailyBudget
+
+    budget = DailyBudget({"speak": 1})
+    release = asyncio.Event()
+
+    class SlowSynth(FakeSynth):
+        async def synthesise(self, text, message):
+            await release.wait()
+            return await super().synthesise(text, message)
+
+    speaker, synth = Speaker(), SlowSynth()
+    dispatcher = Dispatcher([bound(speaker, "kitchen")], synthesiser=synth, gates=OpenGates(), budget=budget)
+    first = asyncio.create_task(dispatcher.deliver(Delivery.from_report(report(1))))
+    second = asyncio.create_task(dispatcher.deliver(Delivery.from_report(report(2))))
+    await asyncio.sleep(0)
+    release.set()
+    results = await asyncio.gather(first, second)
+    assert len(speaker.played) == 1 and len(synth.calls) == 1
+    assert sorted(r.get("kitchen").status for r in results) == ["sent", "suppressed"]
+    assert budget.used("speak") == 1
+
+
+@pytest.mark.parametrize("failure", ["synth", "speaker"])
+async def test_a_reserved_speak_unit_is_given_back_when_nothing_is_spoken(failure):
+    from argus_scout.budget import DailyBudget
+
+    budget = DailyBudget({"speak": 1, "tts": 5})
+    speaker = Speaker("raise" if failure == "speaker" else "ok")
+    dispatcher = Dispatcher(
+        [bound(speaker, "kitchen")], synthesiser=FakeSynth(fail=failure == "synth"), gates=OpenGates(), budget=budget
+    )
+    result = await dispatcher.deliver(Delivery.from_report(report()))
+    assert result.get("kitchen").status == "failed"
+    assert budget.used("speak") == 0 and budget.used("tts") == 1  # the synthesis attempt is still charged
+
+
+async def test_a_speak_unit_is_given_back_when_synthesis_is_cancelled():
+    """Shutdown, or a caller's timeout, cancels the delivery mid-synthesis: nothing was spoken, so the reserved
+    speak unit comes back (CancelledError is a BaseException, which the synthesis-failure handler misses)."""
+    from argus_scout.budget import DailyBudget
+
+    started = asyncio.Event()
+
+    class HangingSynth(FakeSynth):
+        async def synthesise(self, text, message):
+            started.set()
+            await asyncio.Event().wait()  # never finishes on its own
+
+    budget = DailyBudget({"speak": 1, "tts": 5})
+    dispatcher = Dispatcher([bound(Speaker(), "kitchen")], synthesiser=HangingSynth(), gates=OpenGates(), budget=budget)
+    task = asyncio.create_task(dispatcher.deliver(Delivery.from_report(report())))
+    await started.wait()
+    assert budget.used("speak") == 1  # reserved while synthesising
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert budget.used("speak") == 0 and budget.used("tts") == 1
+
+
+async def test_a_speak_unit_is_kept_when_one_speaker_played_before_the_cancel():
+    """One speaker finished ("sent") while another still played when the delivery was cancelled: the message was
+    spoken, so the speak unit stays spent."""
+    from argus_scout.budget import DailyBudget
+
+    started = asyncio.Event()
+
+    class SlowSpeaker(Speaker):
+        async def play(self, audio, message):
+            started.set()
+            await asyncio.Event().wait()  # still playing when the cancel comes
+
+    budget = DailyBudget({"speak": 1, "tts": 5})
+    quick = Speaker()
+    dispatcher = Dispatcher(
+        [bound(quick, "kitchen"), bound(SlowSpeaker(), "office")],
+        synthesiser=FakeSynth(),
+        gates=OpenGates(),
+        budget=budget,
+    )
+    task = asyncio.create_task(dispatcher.deliver(Delivery.from_report(report())))
+    await started.wait()
+    await asyncio.sleep(0)  # the quick speaker's play finishes
+    assert quick.played
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert budget.used("speak") == 1
+
+
+async def test_a_speak_unit_is_given_back_when_every_play_is_cancelled():
+    from argus_scout.budget import DailyBudget
+
+    started = asyncio.Event()
+
+    class SlowSpeaker(Speaker):
+        async def play(self, audio, message):
+            started.set()
+            await asyncio.Event().wait()
+
+    budget = DailyBudget({"speak": 1, "tts": 5})
+    dispatcher = Dispatcher([bound(SlowSpeaker(), "office")], synthesiser=FakeSynth(), gates=OpenGates(), budget=budget)
+    task = asyncio.create_task(dispatcher.deliver(Delivery.from_report(report())))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert budget.used("speak") == 0
+
+
+async def test_a_speak_unit_reserved_before_midnight_is_never_refunded_from_the_new_day(tmp_path):
+    """Synthesis fails after midnight: the unit comes off the day it was taken on, not today's count."""
+    from datetime import date
+
+    from argus_scout.budget import DailyBudget
+    from argus_scout.store import SqliteStore
+
+    day = [date(2026, 11, 20)]
+    store = SqliteStore(tmp_path / "scout.db")
+    budget = DailyBudget({"speak": 5, "tts": 5}, counter=store, today=lambda: day[0])
+
+    class MidnightSynth(FakeSynth):
+        async def synthesise(self, text, message):
+            day[0] = date(2026, 11, 21)
+            budget.consume("speak")  # something else speaks on the new day
+            raise RuntimeError("xtts went away")
+
+    dispatcher = Dispatcher(
+        [bound(Speaker(), "kitchen")], synthesiser=MidnightSynth(), gates=OpenGates(), budget=budget
+    )
+    result = await dispatcher.deliver(Delivery.from_report(report()))
+    assert result.get("kitchen").status == "failed"
+    assert budget.used("speak") == 1  # today's own unit stays charged
+    assert store.usage_counts("2026-11-20").get("speak") == 0  # the reservation came off its own day
+    store.close()
+
+
+def test_store_refund_never_goes_below_zero(tmp_path):
+    from argus_scout.store import SqliteStore
+
+    store = SqliteStore(":memory:")
+    assert store.consume_usage("2026-06-01", "speak", 1) == (True, 1)
+    assert store.refund_usage("2026-06-01", "speak") == 0
+    assert store.refund_usage("2026-06-01", "speak") == 0
+    assert store.refund_usage("2026-06-01", "never") == 0

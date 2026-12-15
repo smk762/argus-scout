@@ -31,11 +31,13 @@ from typing import Any
 from uuid import uuid4
 
 import structlog
+from argus_cortex import utc_now
 
 from argus_scout.events import (
     SCHEMA_VERSION,
     SUMMARY_MAX,
     StatusEvent,
+    clean_link,
     clean_speech,
     group_duplicates,
     parse_dt,
@@ -234,6 +236,7 @@ def normalise(event: StatusEvent, *, now: datetime) -> StatusEvent:
         event_id=event_id,
         summary=summary,
         speech=clean_speech(event.speech),
+        link=clean_link(event.link),
         severity=coerce_severity(event.severity),
         generated_at=_aware(event.generated_at) or now,
         expires_at=_aware(event.expires_at),
@@ -252,7 +255,7 @@ class Inbox:
 
     def __init__(self, store: Store, *, clock: Callable[[], datetime] | None = None) -> None:
         self.store = store
-        self._clock = clock or (lambda: datetime.now(UTC))
+        self._clock = clock or utc_now
         self._lock = threading.Lock()
 
     def now(self) -> datetime:

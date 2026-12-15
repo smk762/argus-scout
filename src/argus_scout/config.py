@@ -5,9 +5,9 @@ Relative paths in it resolve against the config file's own directory, so a confi
 or mounted anywhere.
 
 **Secrets never live in the YAML.** The file names an environment variable (``token_env: SCOUT_API_TOKEN``)
-and :func:`resolve_secret` reads it from the process environment. :func:`load_config` first loads a
-``.env`` file beside the config into the environment, without overriding variables that are already set,
-so a real environment always wins over the file. Resolved values come back as :class:`~pydantic.SecretStr`
+and :func:`resolve_secret` reads it from the process environment, else the suite settings file. :func:`load_config`
+first loads a ``.env`` file beside the config into the environment, without overriding variables that are already
+set, so a real environment wins over that file and both win over the suite file. Resolved values come back as :class:`~pydantic.SecretStr`
 and the config model itself holds only variable *names*, so neither its repr nor its dumps can leak one.
 
 **Strict here, forgiving there.** The two kinds of config fail differently, on purpose:
@@ -33,6 +33,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
+from argus_cortex import settings
 from argus_cortex.fs import PathRefused, safe_join
 from argus_cortex.peers import peer_env, peer_url
 from pydantic import (
@@ -234,8 +235,8 @@ class JsonPollSource(SourceSettings):
 
     kind: Literal["json_poll"]
     url: HttpUrl
-    """The status endpoint to GET. Only this host and port are allowed (a LAN address is fine); a redirect to
-    another host must pass the public-address rule."""
+    """The status endpoint to GET. Only this scheme, host and port are allowed (a LAN address is fine); a redirect
+    to another host, port or scheme must pass the public-address rule."""
     interval: float = Field(default=60.0, gt=0, description="Seconds between polls.")
     items: str | None = None
     """Dotted path to the list of items in the response (``data.alerts``). Unset: the response is one item."""
@@ -415,7 +416,8 @@ class WebhookChannel(ChannelSettings):
 
     kind: Literal["webhook"]
     url: HttpUrl
-    """Where to POST. Only this host and port are contacted (a LAN receiver is fine); redirects are never followed."""
+    """Where to POST. Only this scheme, host and port are contacted (a LAN receiver is fine); redirects are never
+    followed."""
     token_env: EnvName | None = None
     """Env var holding a bearer token to send. Unset: no Authorization header."""
     secret_env: EnvName | None = None
@@ -778,8 +780,9 @@ class BudgetConfig(_Section):
     synthesis) and ``speak`` (each spoken message). Counts live in the store and reset at midnight in
     ``schedule.timezone``."""
     block_manual: bool = False
-    """Refuse over-cap work done while serving an HTTP request too. Off: such work goes through and is logged.
-    Scheduled jobs, the CLI and reports written or delivered over HTTP are always held to the caps."""
+    """Refuse over-cap work done while serving an HTTP request too. Off: other HTTP work may go through and is
+    logged; reports written or delivered over HTTP never do, whatever this flag says, exactly as the CLI and the
+    scheduler are held."""
 
 
 class ServerConfig(_Section):
@@ -926,10 +929,16 @@ def load_env_file(path: Path, environ: MutableMapping[str, str] | None = None) -
 
 
 def resolve_secret(env_name: str | None, environ: MutableMapping[str, str] | None = None) -> SecretStr | None:
-    """The secret held in ``env_name``, or None when unnamed, unset or empty."""
+    """The secret held in ``env_name``, or None when unnamed, unset or empty.
+
+    From the process environment (which holds the ``.env`` beside the config once :func:`load_config` ran), else the
+    suite settings file, through ``argus_cortex.settings.get``: the same lookup argus-cortex's bearer auth makes, so
+    a token kept only in the suite file opens the write routes and the push route alike. An explicit ``environ`` is
+    read alone.
+    """
     if not env_name:
         return None
-    value = (os.environ if environ is None else environ).get(env_name, "").strip()
+    value = settings.get(env_name) if environ is None else environ.get(env_name, "").strip()
     return SecretStr(value) if value else None
 
 

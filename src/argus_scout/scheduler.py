@@ -29,6 +29,7 @@ from typing import Protocol
 from zoneinfo import ZoneInfo
 
 import structlog
+from argus_cortex import utc_now
 
 from argus_scout.store.base import JobRun, Store
 
@@ -43,10 +44,6 @@ MAX_SLEEP = 60.0
 """The loop never sleeps longer than this, so a wall-clock jump (suspend, NTP step) is noticed promptly."""
 RUNNING_POLL = 1.0
 """While a job runs, the loop wakes this often, so the job's next slot (or retry) is computed soon after it ends."""
-
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 class Trigger(Protocol):
@@ -204,18 +201,24 @@ class Scheduler:
         return names
 
     async def run_now(self, name: str) -> bool:
-        """Run ``name`` now regardless of its trigger and wait for it. False if a copy is already running."""
+        """Run ``name`` now regardless of its trigger and wait for it. False if a copy is already running.
+
+        The job belongs to the scheduler: a caller cancelled while waiting (a dropped HTTP request) stops waiting,
+        and the job runs on to the end (``stop`` still cancels it)."""
         job = self.jobs[name]
         if job.running:
             log.info("scheduler.skip_overlap", job=name)
             return False
-        await self._spawn(name)
+        await asyncio.shield(self._spawn(name))
         return True
 
     async def drain(self) -> None:
-        """Wait for every running job to finish."""
+        """Wait for every running job to finish.
+
+        ``asyncio.wait``, not ``gather``: a cancelled caller (``tick(wait=True)`` under a dropped request) stops
+        waiting and the jobs run on, as with ``run_now``. Only ``stop`` cancels them."""
         while self._tasks:
-            await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)
+            await asyncio.wait(list(self._tasks.values()))
             # Awaiting already-finished tasks doesn't yield, so the done callbacks may not have run yet.
             self._forget_done()
 
@@ -224,8 +227,15 @@ class Scheduler:
         job.running = True  # set before the task starts, so a second tick can't start another copy
         task = asyncio.get_running_loop().create_task(self._run(job), name=f"scout-job-{name}")
         self._tasks[name] = task
-        task.add_done_callback(lambda _t: self._forget_done())
+        task.add_done_callback(lambda t, job=job: self._task_done(job, t))
         return task
+
+    def _task_done(self, job: JobState, task: asyncio.Task[None]) -> None:
+        # A task cancelled before its first step never enters _run, so its except clause can't clear the flag.
+        # Clear it here unless a newer copy of the job has started since (it would own the flag).
+        if task.cancelled() and self._tasks.get(job.name) in (task, None):
+            job.running = False
+        self._forget_done()
 
     def _forget_done(self) -> None:
         for name, task in list(self._tasks.items()):
@@ -265,8 +275,8 @@ class Scheduler:
         return max(0.0, min([self.max_sleep, *waits]))
 
     async def run_forever(self) -> None:
-        """Tick, sleep until the next job is due, repeat, until :meth:`stop`."""
-        self._stopping = False
+        """Tick, sleep until the next job is due, repeat, until :meth:`stop`. The stop flag is reset by :meth:`start`,
+        not here, so a :meth:`request_stop` made between ``start()`` and the loop's first step still counts."""
         while not self._stopping:
             try:
                 await self.tick()
@@ -280,6 +290,7 @@ class Scheduler:
     def start(self) -> asyncio.Task[None]:
         """Start the loop as a background task on the running event loop."""
         if self._loop_task is None or self._loop_task.done():
+            self._stopping = False  # a fresh start; a stop requested after this line is honoured
             self._loop_task = asyncio.get_running_loop().create_task(self.run_forever(), name="scout-scheduler")
             log.info("scheduler.started", jobs=sorted(self.jobs))
         return self._loop_task
@@ -320,4 +331,4 @@ class Scheduler:
         ]
 
 
-__all__ = ["DailyAt", "Every", "Job", "JobState", "Scheduler", "Trigger", "utc_now"]
+__all__ = ["DailyAt", "Every", "Job", "JobState", "Scheduler", "Trigger"]

@@ -17,7 +17,8 @@ Families (all prefixed ``scout_``):
 - ``inbox_open_events{severity}`` (gauge): unacked, unexpired status events.
 - ``job_runs_total{job_name}``, ``job_errors_total{job_name}`` (counters): scheduler runs, and runs that raised.
 - ``job_last_success_timestamp_seconds{job_name}`` (gauge): Unix time the job last finished cleanly.
-- ``job_running{job_name}`` (gauge): 1 while the job is running.
+- ``job_running{job_name}`` (gauge): 1 while the job is running. The label is ``job_name``, not ``job``:
+  Prometheus reserves ``job`` and ``instance`` for the scrape target.
 - ``deliveries_total{channel,result}`` (counter): delivery attempts recorded in the store, ``sent`` or ``failed``.
 - ``reports_total{kind,path,fallback_reason}`` (counter): reports in the store, by who wrote them (``llm`` or
   ``template``) and why the template was used (empty for the model). Pruned reports drop out.
@@ -34,14 +35,16 @@ from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 import structlog
+from argus_cortex import utc_now
 from prometheus_client import CollectorRegistry
 from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily, Metric
 from prometheus_client.registry import Collector
 
 from argus_scout.budget import DailyBudget
-from argus_scout.scheduler import Clock, Scheduler, utc_now
+from argus_scout.scheduler import Clock, Scheduler
 from argus_scout.store.base import Store
 from argus_scout.tariff import TariffFile, current_period, next_period_change
+from argus_scout.verify import VERDICTS
 
 if TYPE_CHECKING:
     from argus_scout.cycles import AnalysisCycle
@@ -83,7 +86,10 @@ class ScoutCollector(Collector):
         for part in (
             self._usage,
             self._tariff,
-            self._store,
+            self._recommendations,
+            self._approvals,
+            self._inbox,
+            self._verifications,
             self._jobs,
             self._deliveries,
             self._reports,
@@ -105,7 +111,11 @@ class ScoutCollector(Collector):
         yield limit
 
     def _tariff(self) -> Iterator[Metric]:
-        tariff = self.tariff.get() if self.tariff is not None else None
+        try:
+            tariff = self.tariff.get() if self.tariff is not None else None
+        except Exception:  # noqa: BLE001 — TariffFile.get reports its own errors; any other source fails to 0, not absent
+            log.exception("metrics.tariff_failed")
+            tariff = None
         yield GaugeMetricFamily(
             f"{PREFIX}_tariff_loaded", "1 if a tariff is configured and loads, else 0.", value=int(tariff is not None)
         )
@@ -121,35 +131,59 @@ class ScoutCollector(Collector):
             f"{PREFIX}_tariff_next_change_seconds", "Seconds until the next tariff period.", labels=["next_period"]
         )
         if tariff is not None:
-            # Tariff periods are local wall-clock times: evaluate them in the schedule's zone.
-            local = self.clock().astimezone(self.tz).replace(tzinfo=None)
-            active = current_period(tariff, local)
-            following, seconds = next_period_change(tariff, local)
-            period.add_metric([tariff.plan.name, active.name], 1)
-            rate.add_metric([tariff.plan.name, active.name, tariff.currency, tariff.unit], active.rate)
-            change.add_metric([following], seconds)
+            # Tariff periods are local wall-clock times: evaluate them in the schedule's zone, kept aware so the
+            # countdown is elapsed time across a DST change. A failure here leaves the families empty, not absent.
+            try:
+                local = self.clock().astimezone(self.tz)
+                active = current_period(tariff, local)
+                following, seconds = next_period_change(tariff, local)
+            except Exception:  # noqa: BLE001
+                log.exception("metrics.tariff_period_failed")
+            else:
+                period.add_metric([tariff.plan.name, active.name], 1)
+                rate.add_metric([tariff.plan.name, active.name, tariff.currency, tariff.unit], active.rate)
+                change.add_metric([following], seconds)
         yield period
         yield rate
         yield change
 
-    def _store(self) -> Iterator[Metric]:
+    # One part per family: a failing store query drops its own family, never the others beside it.
+    def _recommendations(self) -> Iterator[Metric]:
         recs = GaugeMetricFamily(f"{PREFIX}_recommendations", "Recommendations by status.", labels=["status"])
+        if self.store is not None:
+            for status, n in self.store.recommendation_counts().items():
+                recs.add_metric([status.value], n)
+        yield recs
+
+    def _approvals(self) -> Iterator[Metric]:
         approvals = CounterMetricFamily(
             f"{PREFIX}_approvals", "Approvals in the audit trail, by source.", labels=["source"]
         )
+        if self.store is not None:
+            for source, n in self.store.approval_counts().items():
+                approvals.add_metric([source], n)
+        yield approvals
+
+    def _inbox(self) -> Iterator[Metric]:
         inbox = GaugeMetricFamily(
             f"{PREFIX}_inbox_open_events", "Open (unacked, unexpired) status events.", labels=["severity"]
         )
         if self.store is not None:
-            for status, n in self.store.recommendation_counts().items():
-                recs.add_metric([status.value], n)
-            for source, n in self.store.approval_counts().items():
-                approvals.add_metric([source], n)
             for severity, n in self.store.open_event_counts(now=self.clock()).items():
                 inbox.add_metric([severity], n)
-        yield recs
-        yield approvals
         yield inbox
+
+    def _verifications(self) -> Iterator[Metric]:
+        verifications = CounterMetricFamily(
+            f"{PREFIX}_verifications",
+            "Deployed recommendations checked afterwards, by verdict (verified, not_fixed, inconclusive).",
+            labels=["verdict"],
+        )
+        if self.store is not None:
+            counts = self.store.verification_counts()
+            for verdict in VERDICTS:
+                verifications.add_metric([verdict], counts.get(verdict, 0))
+        yield verifications
 
     def _deliveries(self) -> Iterator[Metric]:
         deliveries = CounterMetricFamily(

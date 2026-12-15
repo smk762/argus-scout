@@ -45,6 +45,7 @@ from datetime import datetime, tzinfo
 from zoneinfo import ZoneInfo
 
 import structlog
+from argus_cortex import utc_now
 
 from argus_scout.approvals import StandingApprovals
 from argus_scout.budget import DailyBudget, reset_manual, set_manual
@@ -58,13 +59,14 @@ from argus_scout.inbox import EventGroup, Inbox, InvalidEvent
 from argus_scout.narrative import TITLES, Narrator, build_narrator
 from argus_scout.prometheus import PrometheusClient
 from argus_scout.rules_file import SignalRulesFile
-from argus_scout.scheduler import Clock, DailyAt, Every, Scheduler, utc_now
+from argus_scout.scheduler import Clock, DailyAt, Every, Scheduler
 from argus_scout.severity import rank
 from argus_scout.signals import Evaluation, SignalState, evaluate
 from argus_scout.sources import BoundSource, Sources, build_sources
 from argus_scout.store.base import Report, Store
 from argus_scout.tariff import TariffFile
 from argus_scout.tariff_rules import evaluate_tariff
+from argus_scout.verify import Verifier
 
 log = structlog.get_logger()
 
@@ -248,6 +250,7 @@ class AnalysisCycle:
         self.clock = clock
         self.state = SignalState(store)
         self.engine = RecommendationEngine(store, approvals, clock=clock)
+        self.verifier = Verifier(store, clock=clock)
         self.last_run: datetime | None = None
         self.last: CycleReport | None = None
         self.evaluation: Evaluation | None = None
@@ -272,7 +275,9 @@ class AnalysisCycle:
                 ruleset.rules, self.client, tariff, now, tz=self.tz, state=self.state, tariff_error=self.tariff.error
             )
         )
+        hits = hits.settle(ruleset.rules, now, state=self.state)
         report = self.engine.run_cycle(hits)
+        report.verdicts = self.verifier.run(hits, ruleset.rules)
         self.evaluation = hits
         if report.unknown:
             log.warning("analysis.rules_unknown", rules=sorted(report.unknown))

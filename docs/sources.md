@@ -33,7 +33,7 @@ Every source produces the same envelope. Only `summary` is required; the source 
 | `speech` | text | none | What to say aloud instead of `summary` when the event is spoken (a sentence written for the ear). Control characters stripped, one line, cut to 500 characters at a word. `speakable` still decides whether it is spoken at all. Not part of the event's identity: rewording it is not news. |
 | `requires_ack` | boolean | `false` | Always included in status updates until a person acks it. |
 | `quiet_exempt` | boolean | `false` | Gets through quiet hours. |
-| `link` | text | none | A URL for more detail. |
+| `link` | text | none | A URL for more detail: `http` or `https` only, at most 2048 characters. Anything else is dropped (the event is kept). |
 | `payload` | object | `{}` | Anything else, kept with the event. |
 | `schema_version` | positive integer | `1` | |
 
@@ -138,8 +138,11 @@ mapping text onto it refuses the item):
 - `id` is a dotted path, or a list of them (`[labels.alertname, labels.instance]`). The event id becomes
   `<name>:<values>`. Set it whenever the endpoint has a real identity. Without it, an item's own `event_id` is
   used, else a hash of its summary, payload and link. Severity and timestamps stay out of that hash, so a severity
-  change is an escalation, not a new event. Two items that would share a derived id get ids from their whole
-  contents instead, with a warning in the log telling you to set `id`.
+  change is an escalation, not a new event. **Payload must be stable identity** (job name, instance, labels): a
+  counter, `age_hours`, or `last_seen` in payload changes the hash every poll, so the inbox sees a new event and
+  resolves the old one instead of a refresh. Prefer `id:` whenever payload can change between polls. Two items that
+  would share a derived id get ids from their whole contents instead, with a warning in the log telling you to set
+  `id`.
 
 **Cleared conditions.** With `resolve_missing: true` (the default), each successful poll is taken as the source's
 whole current state: its open events that the response no longer lists are resolved. A failed poll, or one where
@@ -147,8 +150,9 @@ any item was skipped as malformed, resolves nothing. Turn it off for an endpoint
 
 **Auth and limits.** `auth_env` names the variable whose value goes in `auth_header` (default `Authorization`),
 so `SCOUT_BACKUPS_AUTH=Bearer <TOKEN>` in `.env`. If the variable is unset the poll fails rather than going out
-without credentials. Only the configured host and port are reachable (a LAN address is fine). A redirect to
-another host must pass the public-address rule and drops the auth header. Responses are capped at 4 MiB and 500
+without credentials. Only the configured scheme, host and port are reachable (a LAN address is fine). A redirect
+is checked again: to the same scheme, host and port it is allowed, and to anything else (another host, or another port
+or scheme on the same host, such as `http://` to `https://`) it must pass the public-address rule. A hop that changes the scheme, host or port drops the auth header. Responses are capped at 4 MiB and 500
 items, and a poll gives up after 30 seconds.
 
 **Try it** without writing anything, then for real:

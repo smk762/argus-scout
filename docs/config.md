@@ -122,7 +122,7 @@ Scout GETs a JSON endpoint on an interval and maps its fields onto status events
 | Key | Type | Default | Constraints | Description |
 |---|---|---|---|---|
 | `kind` | `json_poll` | required |  | Selects this kind. |
-| `url` | URL | required |  | The status endpoint to GET. Only this host and port are allowed (a LAN address is fine); a redirect to another host must pass the public-address rule. |
+| `url` | URL | required |  | The status endpoint to GET. Only this scheme, host and port are allowed (a LAN address is fine); a redirect to another host, port or scheme must pass the public-address rule. |
 | `interval` | number | `60.0` | > 0 | Seconds between polls. |
 | `items` | text or null | `null` |  | Dotted path to the list of items in the response (`data.alerts`). Unset: the response is one item. |
 | `fields` | map of text to text | `{}` |  | StatusEvent field -> dotted path within an item, e.g. `{summary: labels.alertname}`. `source` can't be mapped: a polled source's events are always its own. |
@@ -225,7 +225,7 @@ POST each message as JSON to `url` (only that host is allowed).
 | Key | Type | Default | Constraints | Description |
 |---|---|---|---|---|
 | `kind` | `webhook` | required |  | Selects this kind. |
-| `url` | URL | required |  | Where to POST. Only this host and port are contacted (a LAN receiver is fine); redirects are never followed. |
+| `url` | URL | required |  | Where to POST. Only this scheme, host and port are contacted (a LAN receiver is fine); redirects are never followed. |
 | `token_env` | env var name or null | `null` |  | Env var holding a bearer token to send. Unset: no Authorization header. |
 | `secret_env` | env var name or null | `null` |  | Env var holding an HMAC-SHA256 key; set, every POST carries an `X-Scout-Signature` header. |
 | `retries` | integer | `2` | >= 0, <= 5 | Retries after a failed attempt (connection error, 408, 429 or 5xx). Any other 4xx is final and permanent: the redelivery sweep won't retry it either. |
@@ -282,12 +282,12 @@ Needs the `mask` extra: `pip install "argus-scout[mask]"`.
 |---|---|---|---|---|
 | `kind` | `mask` | required |  | Selects this kind. |
 | `timeout` | number | `120.0` | > 0, <= 600 | Seconds the whole delivery may take: mask answers a push when the speech ends. |
-| `url` | URL | required |  | The argus-mask server. Only that host and port are contacted, with no redirects. Left out, it is the suite-wide `ARGUS_MASK_URL` (the environment, then the suite settings file; `argus_cortex.peers`). |
+| `url` | URL | required |  | The argus-mask server. Only that scheme, host and port are contacted, with no redirects. Left out, it is the suite-wide `ARGUS_MASK_URL` (the environment, then the suite settings file; `argus_cortex.peers`). |
 | `face` | text | required | matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` | A face id or alias the server serves. |
 | `wait_ready` | number | `0.0` | >= 0, <= 300 | Seconds to wait for a ready screen before skipping. 0: skip at once. |
 | `poll_interval` | number | `1.0` | > 0, <= 30 | Seconds between readiness checks while waiting. |
 | `seed` | integer | `0` | >= 0, <= 2147483647 | The idle layer's seed. |
-| `token_env` | env var name or null | `null` |  | Env var holding a bearer token, for a proxy in front of mask. Unset: no Authorization header. |
+| `token_env` | env var name or null | `null` |  | Env var holding a bearer token, for a proxy in front of mask. Requires `https` (or `http` to loopback); unset: no Authorization header. |
 | `transport` | `http` \| `websocket` | `http` |  | How speech reaches mask: `http` (`POST /push`) or `websocket` (its source socket, whose hello sets the disclosure label for a cloned voice). The same host and port either way: `ws://` or `wss://` from `url`. |
 | `allow_cloned_voice` | boolean | `false` |  | http only: push speech in a cloned voice (`SpeechAudio.cloned`) anyway. Off by default: `/push` can't set mask's disclosure label, so a face would speak in a possibly real person's voice with no disclosure. Use `transport: websocket` instead, which discloses it. Ignored over websocket. |
 | `cloned_voice_consented` | boolean | `false` |  | websocket only: setting this attests that the owner of the cloned voice (`services.echo.voice_clone_id`) consented to its use. Cloned speech is then pushed with mask's disclosure label, which every viewer sees as "An AI voice of a real person, used with their consent": mask displays your claim. Scout can't verify it. Unset, cloned speech is skipped over websocket. Synthetic voices are unaffected. |
@@ -442,7 +442,7 @@ Daily usage caps (see `argus_scout.budget`). `limits` maps a kind to calls per d
 | Key | Type | Default | Constraints | Description |
 |---|---|---|---|---|
 | `limits` | map of text to integer | `{}` | each value >= 0 | Kind -> calls per day. Scout charges `llm_calls` (each report's model call), `tts` (each speech synthesis) and `speak` (each spoken message). Counts live in the store and reset at midnight in `schedule.timezone`. |
-| `block_manual` | boolean | `false` |  | Refuse over-cap work done while serving an HTTP request too. Off: such work goes through and is logged. Scheduled jobs, the CLI and reports written or delivered over HTTP are always held to the caps. |
+| `block_manual` | boolean | `false` |  | Refuse over-cap work done while serving an HTTP request too. Off: other HTTP work may go through and is logged; reports written or delivered over HTTP never do, whatever this flag says, exactly as the CLI and the scheduler are held. |
 
 ```yaml
 budget:

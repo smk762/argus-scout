@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from argus_scout.approvals import StandingApprovals, briefing_lines, impact_level
+from argus_scout.approvals import StandingApprovals, briefing_lines, guardrail_block, impact_level, normalise_title
 from argus_scout.recommendations import Confidence, Recommendation, Status
 from argus_scout.severity import Severity
 
@@ -111,6 +111,132 @@ def test_bad_rules_skipped_others_kept(standing):
     assert [r.rule_id for r in approvals.rules()] == ["ok"]
 
 
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "  - id: bare\n",
+        "  - id: misspelt\n    analyser: power\n",  # unknown keys are ignored, so this named nothing
+        "  - id: wide-open\n    max_impact: medium\n    min_confidence: low\n",
+    ],
+)
+def test_a_rule_that_names_no_selector_is_refused_not_a_blanket_approval(standing, rule):
+    approvals = standing("rules:\n" + rule + "  - id: ok\n    analyzer: power\n")
+    assert [r.rule_id for r in approvals.rules()] == ["ok"]
+    assert approvals.apply(rec(analyzer="disk-filling")) is None
+    # Every analyzer, said on purpose, still loads (the guardrails still bound it).
+    assert [r.rule_id for r in standing(PERMISSIVE).rules()] == ["anything"]
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "(a+)+$",
+        "(\\w+\\s?)*x",
+        "(.*,)*end",
+        "(?:x|(y+))*",
+        "(a+){1,30}$",
+        "(a+){4}$",
+        "((a+){2}){2}$",
+        # inside a conditional's either arm, an atomic group or a possessive repeat: still backtracked within
+        "(x)?(?(1)(a+)+$|b)",
+        "(x)?(?(1)b|(a+)+$)",
+        "(?>(a+)+b)",
+        "(?:(a+)+b)++",
+    ],
+)
+def test_a_pattern_that_repeats_a_repeat_is_refused(standing, pattern):
+    from argus_scout.approvals import check_pattern
+
+    with pytest.raises(ValueError, match="repeats a repeat"):
+        check_pattern(pattern)
+    approvals = standing(f"rules:\n  - id: slow\n    analyzer: power\n    title_pattern: '{pattern}'\n")
+    assert approvals.rules() == []
+    with pytest.raises(ValueError, match="repeats a repeat"):
+        StandingApprovals().add_from(rec(), "analyzer", title_pattern=pattern)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "(defer|shift).*off-?peak",
+        "fan curve",
+        "(\\d+\\.){3}\\d+",
+        "(a+){2}",
+        "(ab){1,30}",
+        "(a++)+",
+        "(?>a+)+",
+        "(x)?(?(1)a+|b)",
+        "(?>ab+)c",
+    ],
+)
+def test_ordinary_and_possessive_patterns_are_allowed(pattern):
+    from argus_scout.approvals import check_pattern
+
+    assert check_pattern(pattern) == pattern
+
+
+STORED = {"rule_id": "api-1", "scope": "analyzer", "analyzer": "power", "origin": "api"}
+
+
+@pytest.mark.parametrize(
+    "change, error",
+    [
+        ({"title_pattern": "(a+)+$"}, "repeats a repeat"),
+        ({"action_pattern": "(unclosed"}, "not a valid regular expression"),
+        ({"analyzer": None}, "names no analyzer"),
+        ({"analyzer": ""}, "names no analyzer"),
+        ({"scope": "once"}, "scope must be"),
+    ],
+)
+def test_a_stored_rule_is_held_to_the_file_rules_checks(change, error):
+    from argus_scout.approvals import StandingRule
+
+    with pytest.raises(ValueError, match=error):
+        StandingRule.from_record({**STORED, **change})
+
+
+def test_a_stored_rule_scout_wrote_reads_back():
+    from argus_scout.approvals import StandingRule
+
+    rule = StandingApprovals().add_from(rec(analyzer=""), "analyzer")  # no analyzer: "*", narrowed by title_exact
+    assert rule is not None and rule.analyzer == "*"
+    back = StandingRule.from_record(rule.to_dict())
+    assert (back.analyzer, back.title_exact) == ("*", rule.title_exact)
+    assert StandingRule.from_record({**STORED, "title_pattern": "fan curve"}).title_pattern == "fan curve"
+
+
+def test_a_rule_removed_after_matching_approves_nothing():
+    approvals = StandingApprovals()
+    proposal = rec()
+    rule = approvals.add_from(proposal, "analyzer")
+    assert rule is not None
+    real_find = approvals.find_match
+
+    def find_then_revoke(r, now=None):
+        found = real_find(r, now)
+        approvals.remove(rule.rule_id, by="someone")  # revoked between the match and the approval
+        return found
+
+    approvals.find_match = find_then_revoke  # type: ignore[method-assign]
+    assert approvals.apply(proposal) is None
+    assert proposal.status == Status.PROPOSED
+    assert approvals.match_counts == {}
+
+
+def test_file_rule_title_exact_narrows_the_rule(standing):
+    approvals = standing(
+        "rules:\n  - id: one-title\n    analyzer: power\n    title_exact: Defer NAS scrub to off-peak\n"
+    )
+    assert approvals.rules()[0].title_exact == "Defer NAS scrub to off-peak"
+    assert approvals.apply(rec("defer nas scrub to OFF-PEAK")) is not None
+    assert approvals.apply(rec("Defer Plex transcodes to off-peak")) is None
+
+
+def test_a_dumped_rule_pasted_into_the_file_keeps_its_id(standing):
+    approvals = standing("rules:\n  - rule_id: from-the-api\n    analyzer: power\n")
+    assert [r.rule_id for r in approvals.rules()] == ["from-the-api"]
+
+
 def test_file_reloads_on_change(standing, write_file):
     approvals = standing()
     assert [r.rule_id for r in approvals.rules()] == ["evening-shift"]
@@ -180,22 +306,173 @@ def test_impact_levels():
     assert impact_level(Recommendation(impact="High savings, ~20/mo")) == "high"
     assert impact_level(Recommendation(impact="minor")) == "low"
     assert impact_level(Recommendation(impact="3/month")) == "medium"
+    # Negation and mixed wording must not flip the level the wrong way.
+    assert impact_level(Recommendation(impact="no significant impact")) == "medium"
+    assert impact_level(Recommendation(impact="not high impact")) == "medium"
+    assert impact_level(Recommendation(impact="not minor")) == "medium"
+    assert impact_level(Recommendation(impact="minor, could become high")) == "medium"
+    assert impact_level(Recommendation(impact="without major cost")) == "medium"
+
+
+def test_guardrail_blocks_a_mixed_impact_but_not_a_negated_one():
+    """The guardrail fails closed where ``impact_level`` says medium: a high word beside a low one still blocks."""
+    assert guardrail_block(Recommendation(impact="minor, could become high")) == "high impact"
+    assert guardrail_block(Recommendation(impact=" high low")) == "high impact"
+    assert guardrail_block(Recommendation(impact="no significant impact")) is None
+    assert guardrail_block(Recommendation(impact="not high impact")) is None
+    assert impact_level(Recommendation(impact="minor, could become high")) == "medium"
+
+
+def test_normalise_title_keeps_non_ascii_letters_apart():
+    assert normalise_title("Über alert") != normalise_title("ber alert")
+    assert normalise_title("Über alert") == "über alert"
+    assert normalise_title("シフト off-peak") != normalise_title("off-peak")
+    assert normalise_title("シフト") == "シフト"
+    assert normalise_title("!!!") == ""
 
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "argus_scout"
 
 
+DEPLOYED_ROUTE = "server/routes/recommendations.py"
+"""The one module that may call ``mark_deployed``: a person's ``POST /api/recommendations/{id}/deployed``."""
+
+
+MOVERS = {"mark_deployed", "transition"}
+STATUS_NAMES = {"deployed", "carried_out"}
+
+
+def _ref_name(node: ast.AST) -> str | None:
+    """The name a reference uses: ``rec.transition`` and a bare ``transition`` are both ``transition``."""
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    if isinstance(node, ast.Name):
+        return node.id
+    return None
+
+
+def _deployed_offenders(rel: str, source: str) -> list[str]:
+    """Where ``rel`` could set ``deployed``: naming the status (``Status.DEPLOYED``, ``"deployed"``), calling
+    ``mark_deployed`` outside the person's route, calling ``transition`` with anything but a literal ``Status.X``,
+    or using ``CARRIED_OUT`` other than as a ``list_recommendations`` filter or in a comparison."""
+    tree = ast.parse(source)
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    out = []
+    for node in ast.walk(tree):
+        where = f"{rel}:{getattr(node, 'lineno', 0)}"
+        if isinstance(node, ast.Attribute) and node.attr == "DEPLOYED":
+            out.append(where)
+        # A string naming the status (in any case) or a mover: ``Status["DEPLOYED"]``, ``getattr(Status, "DEPLOYED")``
+        # and ``getattr(rec, "mark_deployed")()`` reach them without an attribute to catch. Method names are
+        # case-sensitive, so a mover's must match exactly (the store's ``Transition`` class is another name).
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and (node.value.lower() in STATUS_NAMES or node.value in MOVERS)
+        ):
+            out.append(where)
+        # Calling ``mark_deployed`` / ``transition`` bare, or taking either without calling it (``t = rec.transition``,
+        # ``from x import mark_deployed``), would hide the call from the checks below: refuse the reference itself.
+        if isinstance(node, ast.alias) and node.name.split(".")[-1] in MOVERS:
+            out.append(f"{rel}:{getattr(parents.get(node), 'lineno', 0)}")
+        if isinstance(node, ast.Attribute | ast.Name) and _ref_name(node) in MOVERS:
+            parent = parents.get(node)
+            if not (isinstance(parent, ast.Call) and parent.func is node):
+                out.append(where)
+        called = _ref_name(node.func) if isinstance(node, ast.Call) else None
+        if called is not None:
+            if called == "mark_deployed" and rel != DEPLOYED_ROUTE:
+                out.append(where)
+            if called == "transition":
+                arg = node.args[0] if node.args else None
+                literal = (
+                    isinstance(arg, ast.Attribute) and isinstance(arg.value, ast.Name) and arg.value.id == "Status"
+                )
+                if not literal:
+                    out.append(where)
+        # Renamed on import, every later use would hide under another name: refuse the alias itself.
+        if isinstance(node, ast.alias) and node.name.split(".")[-1] == "CARRIED_OUT" and node.asname:
+            out.append(f"{rel}:{getattr(parents.get(node), 'lineno', 0)}")
+        # ``CARRIED_OUT`` and ``recommendations.CARRIED_OUT`` alike: the check is on the reference, whatever its form.
+        if isinstance(node, ast.Attribute | ast.Name) and _ref_name(node) == "CARRIED_OUT":
+            parent = parents.get(node)
+            read = isinstance(parent, ast.Compare) or (
+                isinstance(parent, ast.Call)
+                and isinstance(parent.func, ast.Attribute)
+                and parent.func.attr == "list_recommendations"
+                and parent.args
+                and parent.args[0] is node
+            )
+            if not read:
+                out.append(where)
+    return out
+
+
 def test_no_code_path_sets_deployed():
-    """Only a person records ``deployed``. Outside the lifecycle's own definition (recommendations.py),
-    nothing in src/ may name ``Status.DEPLOYED`` or the "deployed" status string."""
+    """Only a person records ``deployed``, through the one route. Outside the lifecycle's own definition
+    (recommendations.py), nothing in src/ may name the status, call ``mark_deployed`` (but that route), move a
+    recommendation to a status it computes, or use ``CARRIED_OUT`` but to read by it. So the engine, the cycles,
+    the verifier and the standing approvals can't set it."""
     offenders = []
     for path in SRC.rglob("*.py"):
         rel = path.relative_to(SRC).as_posix()
         if rel == "recommendations.py":
             continue
-        for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.Attribute) and node.attr == "DEPLOYED":
-                offenders.append(f"{rel}:{node.lineno}")
-            if isinstance(node, ast.Constant) and node.value == "deployed":
-                offenders.append(f"{rel}:{node.lineno}")
+        offenders += _deployed_offenders(rel, path.read_text())
     assert offenders == []
+    route = (SRC / DEPLOYED_ROUTE).read_text()
+    assert ".mark_deployed(" in route, "the walker's allowlist names the module that really records it"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "rec.status = Status.DEPLOYED",
+        "rec.transition('deployed')",
+        "rec.mark_deployed()",
+        "rec.transition(CARRIED_OUT)",
+        "rec.transition(next_status)",
+        "rec.status = CARRIED_OUT",
+        "store.save_recommendation(rec, expected_status=CARRIED_OUT)",
+        "from argus_scout.recommendations import mark_deployed\nmark_deployed(rec)",
+        "mark_deployed(rec)",
+        "transition(rec, next_status)",
+        "t = rec.transition\nt(Status.APPROVED)",
+        "move = rec.mark_deployed\nmove()",
+        "rec.status = recommendations.CARRIED_OUT",
+        "rec.status = Status.CARRIED_OUT",
+        "store.save_recommendation(rec, expected_status=models.CARRIED_OUT)",
+        "from argus_scout.recommendations import CARRIED_OUT as C\nrec.status = C",
+        "import argus_scout.recommendations.CARRIED_OUT as C",
+        'rec.status = Status["DEPLOYED"]',
+        'rec.status = getattr(Status, "DEPLOYED")',
+        'getattr(rec, "mark_deployed")()',
+        'getattr(rec, "transition")(Status.APPROVED)',
+        'setattr(rec, "status", getattr(recommendations, "CARRIED_OUT"))',
+        "rec.status = Status('Deployed')",
+    ],
+)
+def test_the_deployed_walker_bites(source):
+    assert _deployed_offenders("engine.py", source)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "store.list_recommendations(CARRIED_OUT, limit=5)",
+        "if rec.status == CARRIED_OUT: pass",
+        "store.list_recommendations(recommendations.CARRIED_OUT, limit=5)",
+        "if rec.status in recommendations.CARRIED_OUT: pass",
+        "from argus_scout.recommendations import CARRIED_OUT",
+    ],
+)
+def test_the_deployed_walker_allows_reads(source):
+    assert _deployed_offenders("verify.py", source) == []
+
+
+@pytest.mark.parametrize("status", ["PROPOSED", "APPROVED", "REJECTED", "RETIRED"])
+def test_the_deployed_walker_allows_a_literal_move_short_of_deployed(status):
+    """A write, not a read: the engine and the standing approvals move recommendations through the lifecycle with a
+    literal ``Status.X``, which the walker allows for every status but ``DEPLOYED`` (refused in the bite cases)."""
+    assert _deployed_offenders("engine.py", f"rec.transition(Status.{status})") == []
+    assert _deployed_offenders("engine.py", "rec.transition(Status.DEPLOYED)")

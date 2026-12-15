@@ -108,6 +108,8 @@ def test_critical_is_refused_unless_negated_or_true(text, refused):
         ("two items, one hundred and five checks", [2.0, 105.0]),
         ("1,234 W at 10:35", [1234.0, 10.0, 35.0]),
         ("about 3.75 kWh, item #4, host-a2", [3.75, 4.0]),
+        ("draw rose to 1,813, which is high", [1813.0]),  # a trailing comma is punctuation
+        ("1,234,567 rows, then 1,8345", [1234567.0, 1.0, 8345.0]),  # a malformed group still splits
     ],
 )
 def test_numbers_in(text, numbers):
@@ -129,3 +131,28 @@ async def test_an_ungrounded_answer_falls_back_with_the_text_kept(tmp_path):
     assert meta["rejected_check"]["rule"] == "overstates_severity"
     assert meta["rejected_text"].startswith("A warning is issued")
     assert "Power outage" not in report.text and "the facts don't support" in report.text
+
+
+def test_a_scaled_down_fact_vouches_only_for_numbers_near_it():
+    from argus_scout.narrative import _supported
+
+    assert _supported(1.9, {1875.0})  # 1.9 kW for 1875 W
+    assert _supported(0.012, {12.0})  # 12 ms as 0.012 s
+    assert not _supported(0.03, {12.0})  # but 12 is no evidence for any small number
+    assert not _supported(0.05, {12.0})
+
+
+def test_a_zero_or_tiny_fact_vouches_for_nothing_far_from_it():
+    """Scaled up, 0 stays 0 and 0.012 becomes 12: neither may widen the window to ±50."""
+    from argus_scout.narrative import _supported
+
+    assert not _supported(37.0, {0.0})  # "37 failed jobs" because some counter read 0
+    assert not _supported(42.0, {0.0})
+    assert not _supported(40.0, {0.012})  # 0.012 vouches for 12, not for 12±50
+    assert _supported(12.3, {0.012})  # 0.012 s as 12 ms, rounded
+    assert _supported(0.04, {0.0})  # zero still matches a number that rounds to it
+
+
+def test_unsupported_numbers_are_reported_as_written_and_kept_apart():
+    found = unsupported_numbers("Counters read 1234567 and 1234568, and 1,500,000,000 bytes moved.", demo_facts())
+    assert found == ["1234567", "1234568", "1,500,000,000"]

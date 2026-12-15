@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import unicodedata
 from typing import Annotated, Literal
 
@@ -16,6 +15,8 @@ from pydantic import (
     StringConstraints,
     model_validator,
 )
+
+from argus_scout.approvals import check_pattern
 
 BY_MAX = 100
 REASON_MAX = 2000
@@ -67,12 +68,17 @@ class DecisionBody(_Body):
     revision: Annotated[int, Field(ge=0, strict=True)]
 
 
+class DeployedBody(_Body):
+    """A person recording that they carried an approved recommendation out: who, an optional note, and the
+    ``revision`` they viewed. Scout never does this itself."""
+
+    by: By
+    note: Reason = ""
+    revision: Annotated[int, Field(ge=0, strict=True)]
+
+
 def _regex(value: str) -> str:
-    try:
-        re.compile(value)
-    except re.error as exc:
-        raise ValueError(f"not a valid regular expression: {exc}") from None
-    return value
+    return check_pattern(value)  # valid, and not one that backtracks without end (it runs every cycle)
 
 
 TitlePattern = Annotated[

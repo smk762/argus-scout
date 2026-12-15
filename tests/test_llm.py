@@ -171,7 +171,7 @@ def test_output_is_cleaned_untrusted_text():
     text = clean_output(raw, max_chars=40)
     assert "think" not in text and "\x1b" not in text and "\x00" not in text and "\x07" not in text
     assert text.startswith("[31mDisk is fine.\nNext line.")
-    assert len(text) <= 41 and text.endswith("…")
+    assert len(text) <= 40 and text.endswith("…")
 
 
 # --- thinking and the finish reason -------------------------------------------------------------------------------

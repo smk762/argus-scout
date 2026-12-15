@@ -1,0 +1,35 @@
+# ai-audit:agent-packs managed file (ai-code-auditor scripts/install_agent_pack_awareness.sh); edits are overwritten.
+name: Audit finding
+description: A code finding for the ai-code-auditor pack flow, one per issue
+title: "[finding] "
+body:
+  - type: input
+    id: pack
+    attributes:
+      label: Pack id
+      description: "The pack-<repo>-<hash> id from /ui/packs, if the auditor already has one"
+      placeholder: pack-
+  - type: input
+    id: location
+    attributes:
+      label: Location
+      placeholder: path/to/file.py:123
+    validations:
+      required: true
+  - type: dropdown
+    id: class
+    attributes:
+      label: Finding class
+      description: "The class of mistake (ai-code-auditor config/finding_classes.yaml)"
+      options: ["workaround", "test_quality", "untrusted_instructions", "ssrf", "path_traversal", "secret_exposure", "fail_open", "info_leak", "injection", "unbounded_resource", "missing_timeout", "blocking_io_async", "race_condition", "resource_leak", "data_integrity", "silent_failure", "stale_state", "unhandled_error", "missing_validation", "licence_violation", "logic_error", "other / unsure"]
+  - type: input
+    id: evidence
+    attributes:
+      label: Evidence
+      description: "A link to a failing test, a log or the pack page"
+  - type: textarea
+    id: what
+    attributes:
+      label: What is wrong
+    validations:
+      required: true
