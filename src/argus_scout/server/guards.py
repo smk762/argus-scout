@@ -106,7 +106,8 @@ def rebind_proof(host: str) -> bool:
 
     A rebinding page is loaded from the attacker's own name, so its ``Host`` carries that name; an IP literal or
     ``localhost`` is only sent by a page loaded from that address. Mirrors argus-cortex's private
-    ``server._rebind_proof``, the rule ``cross_site_refuse`` applies to a same-host ``Origin``."""
+    ``server._rebind_proof`` (which takes the whole ``Host`` value), the rule ``cross_site_refuse`` applies to a
+    same-host ``Origin``."""
     if host == "localhost":
         return True
     try:
