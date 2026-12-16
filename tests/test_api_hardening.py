@@ -470,6 +470,6 @@ def test_host_rule_matches_argus_cortex():
         ours, theirs = host_name(host), theirs_name(host)
         assert ours == theirs, host
         if ours is not None:
-            assert rebind_proof(ours) == theirs_proof(ours), host
+            assert rebind_proof(ours) == theirs_proof(host), host  # cortex 0.21+ parses the Host value itself
     assert rebind_proof("127.0.0.1") and rebind_proof("::1") and rebind_proof("localhost")
     assert not rebind_proof("evil.example") and not rebind_proof("localhost.")
