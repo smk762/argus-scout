@@ -128,7 +128,8 @@ class MaskConfig(ChannelSettings):
     """Seconds the whole delivery may take: mask answers a push when the speech ends."""
     transport: Literal["http", "websocket"] = "http"
     """How speech reaches mask: ``http`` (``POST /push``) or ``websocket`` (its source socket, whose hello sets the
-    disclosure label for a cloned voice). The same host and port either way: ``ws://`` or ``wss://`` from ``url``."""
+    disclosure label for a cloned voice). ``url`` is always ``http(s)://``: the socket uses the same host and port, with
+    ``ws://`` for ``http`` and ``wss://`` for ``https``, derived from it (``source_url``)."""
     allow_cloned_voice: bool = False
     """http only: push speech in a cloned voice (``SpeechAudio.cloned``) anyway. Off by default: ``/push`` can't
     set mask's disclosure label, so a face would speak in a possibly real person's voice with no disclosure. Use

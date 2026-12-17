@@ -353,7 +353,7 @@ watching it. It uses mask's published agent contracts: HTTP `POST /push` by defa
 | `seed` | `0` | The idle layer's seed |
 | `token_env` | unset | Env var holding a bearer token, for a reverse proxy in front of mask. If it is set in the config but missing from the environment, nothing is sent. |
 | `timeout` | `120` | Seconds the whole delivery may take. Mask answers a push when the speech ends. |
-| `transport` | `http` | `http` (`POST /push`) or `websocket` (the source socket, `ws://` or `wss://` from `url`). See below. |
+| `transport` | `http` | `http` (`POST /push`) or `websocket` (the source socket; `url` stays `http(s)://` and the socket is `ws://` for `http`, `wss://` for `https`). See below. |
 | `cloned_voice_consented` | `false` | websocket only: your attestation that a cloned voice's owner consented. Mask displays that claim. Unset, cloned speech is skipped. See below. |
 | `allow_cloned_voice` | `false` | http only: push speech in a cloned voice with no disclosure. Not recommended: see below. |
 
