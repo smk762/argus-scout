@@ -163,8 +163,13 @@ class DailyBudget:
         return dict(self._counts)
 
     def _publish(self) -> None:
+        # Runs after the count has changed (and, in reserve, after the unit is charged): a failing callback must not
+        # raise out of the change, or the caller never learns the day to refund and the unit is lost.
         if self._on_change:
-            self._on_change(dict(self._counts), dict(self.limits))
+            try:
+                self._on_change(dict(self._counts), dict(self.limits))
+            except Exception:  # noqa: BLE001 — a gauge callback never breaks counting
+                log.exception("budget.publish_failed")
 
     # -- queries -----------------------------------------------------------
     def used(self, kind: str) -> int:
