@@ -122,7 +122,7 @@ Scout GETs a JSON endpoint on an interval and maps its fields onto status events
 | Key | Type | Default | Constraints | Description |
 |---|---|---|---|---|
 | `kind` | `json_poll` | required |  | Selects this kind. |
-| `url` | URL | required |  | The status endpoint to GET. Only this scheme, host and port are allowed (a LAN address is fine); a redirect to another host, port or scheme must pass the public-address rule. |
+| `url` | URL | required |  | The status endpoint to GET. Only this exact scheme, host and port are contacted, and a LAN address is fine for it. A redirect is a separate request: one to this same origin is followed, but one to another host, port or scheme must resolve to a public address. The LAN exemption does not apply to redirect targets. |
 | `interval` | number | `60.0` | > 0 | Seconds between polls. |
 | `items` | text or null | `null` |  | Dotted path to the list of items in the response (`data.alerts`). Unset: the response is one item. |
 | `fields` | map of text to text | `{}` |  | StatusEvent field -> dotted path within an item, e.g. `{summary: labels.alertname}`. `source` can't be mapped: a polled source's events are always its own. |

@@ -235,8 +235,9 @@ class JsonPollSource(SourceSettings):
 
     kind: Literal["json_poll"]
     url: HttpUrl
-    """The status endpoint to GET. Only this scheme, host and port are allowed (a LAN address is fine); a redirect
-    to another host, port or scheme must pass the public-address rule."""
+    """The status endpoint to GET. Only this exact scheme, host and port are contacted, and a LAN address is fine for
+    it. A redirect is a separate request: one to this same origin is followed, but one to another host, port or
+    scheme must resolve to a public address. The LAN exemption does not apply to redirect targets."""
     interval: float = Field(default=60.0, gt=0, description="Seconds between polls.")
     items: str | None = None
     """Dotted path to the list of items in the response (``data.alerts``). Unset: the response is one item."""
