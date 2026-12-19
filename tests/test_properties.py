@@ -914,6 +914,14 @@ def minute_of(t: time) -> int:
     return t.hour * 60 + t.minute
 
 
+def gap_minutes(start: time, end: time) -> list[int]:
+    """Minutes a coverage gap holds. An end of 00:00 is 24:00; a start after that end crosses midnight."""
+    start_m, end_m = minute_of(start), minute_of(end)
+    if start_m < (end_m or MINUTES):
+        return list(range(start_m, end_m or MINUTES))
+    return [*range(start_m, MINUTES), *range(0, end_m)]
+
+
 def second_of(t: time) -> int:
     return t.hour * 3600 + t.minute * 60 + t.second
 
@@ -941,23 +949,29 @@ def test_a_period_contains_a_time_from_its_start_up_to_its_end(start: time, end:
 @example(())  # no periods: one gap, the whole day
 @example((TariffPeriod("night", time(21, 0), time(9, 0), 1.0),))  # overnight
 @example((TariffPeriod("all", time(7, 0), time(7, 0), 1.0),))  # start == end is all day
-@example((TariffPeriod("day", time(1, 0), time(23, 0), 1.0),))  # uncovered across midnight: two gaps
+@example((TariffPeriod("day", time(1, 0), time(23, 0), 1.0),))  # uncovered 23:00-01:00: one gap, not two at midnight
 def test_gaps_and_covered_minutes_make_the_whole_day_once(tariff_periods: tuple[TariffPeriod, ...]) -> None:
     covered = {m for m in range(MINUTES) if any(covers(p, time(m // 60, m % 60)) for p in tariff_periods)}
     in_a_gap: list[int] = []
     gaps = coverage_gaps(tariff_periods)
     for start, end in gaps:
         assert start.second == end.second == 0
-        stop = minute_of(end) or MINUTES  # a gap that runs to midnight ends at 00:00
-        assert minute_of(start) < stop, "a gap is never empty or backwards"
-        in_a_gap.extend(range(minute_of(start), stop))
+        minutes = gap_minutes(start, end)
+        assert minutes, "a gap is never empty or backwards"
+        in_a_gap.extend(minutes)
     assert len(in_a_gap) == len(set(in_a_gap)), "no minute is in two gaps"
     assert not covered & set(in_a_gap), "no covered minute is in a gap"
     assert covered | set(in_a_gap) == set(range(MINUTES))
     starts = [minute_of(start) for start, _ in gaps]
     assert starts == sorted(starts)
     for (_, end), (start, _) in zip(gaps, gaps[1:], strict=False):
-        assert minute_of(end) < minute_of(start), "two gaps never touch: each is as long as it can be"
+        assert (minute_of(end) or MINUTES) < minute_of(start), "two gaps never touch: each is as long as it can be"
+    # Sorted order never pairs the tail with the head, so a stretch across midnight can be split in two and
+    # still pass the loop above. Those two meet at 00:00 and are one interval, unless nothing is covered.
+    if gaps and minute_of(gaps[0][0]) == 0 and (minute_of(gaps[-1][1]) or MINUTES) == MINUTES:
+        assert not covered, "a gap across midnight is one gap, not two that meet at 00:00"
+    if len(gaps) >= 2 and minute_of(gaps[-1][0]) > minute_of(gaps[-1][1]):
+        assert minute_of(gaps[-1][1]) < minute_of(gaps[0][0]), "two gaps never touch: each is as long as it can be"
 
 
 @given(periods.filter(len), st.datetimes(min_value=datetime(2026, 1, 1), max_value=datetime(2027, 1, 1)))
@@ -972,10 +986,8 @@ def test_current_period_is_the_first_that_covers_now_else_the_dearest(
     else:
         assert period.rate == max(p.rate for p in tariff_periods)
     on_the_minute = now.replace(second=0, microsecond=0)
-    in_a_gap = any(
-        minute_of(start) <= minute_of(on_the_minute.time()) < (minute_of(end) or MINUTES)
-        for start, end in coverage_gaps(tariff_periods)
-    )
+    m = minute_of(on_the_minute.time())
+    in_a_gap = any(m in gap_minutes(start, end) for start, end in coverage_gaps(tariff_periods))
     assert in_a_gap == (not any(p.contains_time(on_the_minute.time()) for p in tariff_periods))
 
 

@@ -101,6 +101,11 @@ def test_gap_detected_and_dearest_period_used_inside_it():
     assert current_period(gappy, at(8)).name == "dear"
 
 
+def test_a_gap_across_midnight_is_one_interval():
+    day = tariff_from_dict({"plan": "day", "periods": {"day": {"start": "01:00", "end": "23:00", "rate": 1}}})
+    assert coverage_gaps(day.periods) == [(time(23, 0), time(1, 0))]
+
+
 def test_active_plan_needs_periods():
     with pytest.raises(ValueError, match="time-of-use periods"):
         tariff_from_dict({"plan": "tiers-only", "tiers": [{"rate": 30}]})
