@@ -89,3 +89,13 @@ def test_literal_and_enum_values_are_escaped_for_a_table_cell():
 
     assert type_name(Literal["a|b", "plain"], {}) == "`a\\|b` \\| `plain`"
     assert type_name(Odd, {}) == "`a\\|b` \\| `` x`y ``"
+
+
+def test_echo_url_is_required_only_without_peer():
+    # services.echo.url may be left out when peer is set (the suite-wide URL is read instead), so the table must not
+    # call it plainly required: a peer-only config is valid.
+    from argus_scout.configdoc import table
+
+    row = next(line for line in table(cfg.EchoConfig, _links()).splitlines() if line.startswith("| `url` |"))
+    assert row.split("|")[3].strip() == "required unless `peer` is set", row
+    assert "required unless `peer` is set" in DOC.read_text()

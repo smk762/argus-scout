@@ -411,7 +411,7 @@ argus-echo, the speech server voice channels play from. See `argus_scout.channel
 
 | Key | Type | Default | Constraints | Description |
 |---|---|---|---|---|
-| `url` | URL | required |  | The engine's root, e.g. `http://echo:8000`: scout calls `/health` and `/synthesise/stream` under it. Leave it out and set `peer` to read the suite-wide URL instead. |
+| `url` | URL | required unless `peer` is set |  | The engine's root, e.g. `http://echo:8000`: scout calls `/health` and `/synthesise/stream` under it. Leave it out and set `peer` to read the suite-wide URL instead. |
 | `peer` | `xtts` \| `tts` or null | `null` |  | The engine's suite-wide name, used only when `url` is left out: `xtts` (XTTS-v2) reads `ARGUS_XTTS_URL` and `tts` (Qwen3-TTS) reads `ARGUS_TTS_URL`, from the environment or the suite settings file (`argus_cortex.peers`). Clones and speakers are per engine, so scout never guesses which one. |
 | `voice_clone_id` | text or null | `null` |  | A clone stored on that engine (clones are per engine). Wins over `speaker`. Speech in a clone is marked as cloned: the `mask` channel discloses it over `transport: websocket` when `cloned_voice_consented` attests consent, and over http refuses it unless its `allow_cloned_voice` is set. |
 | `speaker` | text or null | `null` |  | A built-in speaker (`GET /speakers` on the engine). Neither this nor a clone: the engine's default voice. |
