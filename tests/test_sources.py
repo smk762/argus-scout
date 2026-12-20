@@ -205,6 +205,8 @@ def test_empty_configured_id_paths_are_rejected():
     empty = AM.model_construct(**{**AM.model_dump(), "id": []})
     mapped = map_response(empty, _am(("a", "warning"), ("b", "warning")))
     assert mapped.events == []
+    # One skip per item, so an empty ``skipped`` list can't satisfy the check below.
+    assert len(mapped.skipped) == 2
     assert all("id: no paths configured" in s for s in mapped.skipped)
 
 
