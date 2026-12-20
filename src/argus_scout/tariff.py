@@ -239,7 +239,11 @@ class TariffFile:
 
 
 def coverage_gaps(periods: tuple[TariffPeriod, ...]) -> list[tuple[time, time]]:
-    """Stretches of the day no period covers, as (start, end) pairs."""
+    """Stretches of the day no period covers, as (start, end) pairs.
+
+    A stretch that crosses midnight is one gap (``23:00``-``01:00``), not two that meet at ``00:00``.
+    The whole day uncovered is the single gap ``00:00``-``00:00``.
+    """
     covered = [False] * _MINUTES_PER_DAY
     for minute in range(_MINUTES_PER_DAY):
         t = time(minute // 60, minute % 60)
@@ -255,6 +259,10 @@ def coverage_gaps(periods: tuple[TariffPeriod, ...]) -> list[tuple[time, time]]:
             minute += 1
         end = minute % _MINUTES_PER_DAY
         gaps.append((time(start // 60, start % 60), time(end // 60, end % 60)))
+    # The walk is linear, so a stretch across midnight comes out as a head gap and a tail gap. They are one
+    # interval; the whole day is already the single gap 00:00-00:00, so it is left as it is.
+    if len(gaps) >= 2 and gaps[0][0] == time(0, 0) and gaps[-1][1] == time(0, 0):
+        gaps = [*gaps[1:-1], (gaps[-1][0], gaps[0][1])]
     return gaps
 
 

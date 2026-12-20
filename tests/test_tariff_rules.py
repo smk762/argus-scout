@@ -287,7 +287,7 @@ async def test_shift_unknown_and_skipped(tariff):
     assert none.unknown == {"shift-jobs": "skipped: no tariff loaded (bad yaml)"}
     gappy = tariff_from_dict({"plan": "p", "periods": {"peak": {"start": "08:00", "end": "20:00", "rate": 1}}})
     gaps = await evaluate_tariff([shift_rule()], FakeProm(), gappy, PEAK)
-    assert gaps.unknown["shift-jobs"] == "skipped: tariff periods leave gaps: 00:00-08:00, 20:00-00:00"
+    assert gaps.unknown["shift-jobs"] == "skipped: tariff periods leave gaps: 20:00-08:00"
     wrong = await evaluate_tariff([shift_rule(periods=["evening"])], FakeProm(), tariff, PEAK)
     assert wrong.unknown["shift-jobs"] == "skipped: the tariff has no period evening"
     assert (
