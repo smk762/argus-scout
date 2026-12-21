@@ -205,6 +205,12 @@ def _cell(text: str) -> str:
     return text.replace("|", "\\|")
 
 
+# A required field that another key can stand in for: its Default cell says so, since the bare "required" is wrong.
+_REQUIRED_UNLESS: dict[tuple[type, str], str] = {
+    (cfg.EchoConfig, "url"): "required unless `peer` is set",
+}
+
+
 def table(model: type[BaseModel], links: dict[type, tuple[str, str]], *, common: type | None = None) -> str:
     """A row per key. With ``common`` (the keys every source or channel has, documented once), only the keys
     ``model`` adds or redefines."""
@@ -216,7 +222,7 @@ def table(model: type[BaseModel], links: dict[type, tuple[str, str]], *, common:
         cells = [
             f"`{field.alias or name}`",
             type_name(field.annotation, links, field.metadata),
-            default(field),
+            _REQUIRED_UNLESS.get((model, name)) or default(field),
             constraints(field),
             "Selects this kind." if is_kind else _cell(describe(model, name, field)),
         ]

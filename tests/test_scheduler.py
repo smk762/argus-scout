@@ -633,3 +633,27 @@ async def test_a_stop_requested_before_the_loop_first_runs_is_honoured():
     assert task.done() and not task.cancelled()
     assert sched.start() is not task  # and it can be started again
     await sched.stop()
+
+
+async def test_a_job_cancelled_mid_run_is_recorded_in_bookkeeping_and_store(store):
+    clock = FakeClock(T0)
+    sched = make_scheduler(clock, store)
+    started = asyncio.Event()
+
+    async def job() -> None:
+        started.set()
+        await asyncio.Event().wait()  # runs until cancelled, as stop() does after its grace timeout
+
+    sched.add("j", job, Every(60), retry_delay=60)
+    task = sched._spawn("j")
+    await started.wait()
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    await asyncio.sleep(0)  # the done callback
+    state = sched.jobs["j"]
+    assert not state.running
+    assert (state.run_count, state.error_count, state.last_error) == (1, 1, "cancelled")
+    assert state.failed_last and state.last_error_at == T0
+    persisted = store.get_job_run("j")
+    assert (persisted.run_count, persisted.error_count, persisted.last_error) == (1, 1, "cancelled")
+    assert persisted.last_run_at is None and persisted.last_error_at == T0
