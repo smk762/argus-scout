@@ -11,4 +11,4 @@ permissions:
 
 jobs:
   suite:
-    uses: smk762/argus-ci/.github/workflows/suite-check.yml@881080ee46fc9a944557d59c3afed4649952a4d7 # v1.4.0 candidate
+    uses: smk762/argus-ci/.github/workflows/suite-check.yml@02cc7ae59c58c1136a4e460f4baca9957fd49ff2 # v1.4.0
