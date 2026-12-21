@@ -336,7 +336,7 @@ async def test_events_for_down_degraded_version_change_and_skew():
     assert {k: [e.summary for e in v] for k, v in events.items()} == {
         "down": ["forge on alpha is down"],
         "health": ["curator on alpha is not healthy", "mask on alpha is not healthy"],
-        "version": ["lens on alpha changed version from 0.14.2 to 0.15.0"],
+        "version": ["lens on alpha changed version to 0.15.0"],
         "skew": ["lens runs different versions"],
     }
     assert events["skew"][0].body_md.endswith(": 0.14.2 on beta, 0.15.0 on alpha.")
@@ -351,6 +351,7 @@ async def test_events_for_down_degraded_version_change_and_skew():
     every = [e for found in events.values() for e in found]
     assert all(e.source == "suite" and e.event_id.startswith("suite:") for e in every)
     assert len({e.event_id for e in every}) == len(every)
+    assert events["version"][0].body_md == "Changed from 0.14.2. Seen within the last 1h."
     assert events["version"][0].payload == {
         "condition": "version",
         "peer": "lens",
@@ -469,7 +470,7 @@ async def test_poll_job_ingests_resolves_cleared_conditions_and_keeps_them_throu
     await job()  # the same reading again: refreshed, not duplicated
     assert sorted(e.summary for e in inbox.open()) == [
         "forge on alpha is down",
-        "lens on alpha changed version from 0.14.2 to 0.15.0",
+        "lens on alpha changed version to 0.15.0",
     ]
     prom.fail.add("*")  # Prometheus is out: the poll fails, and nothing is resolved on no information
     with pytest.raises(SourceError):
