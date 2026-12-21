@@ -79,10 +79,17 @@ def write_tariff(path: Path, now: datetime | None = None) -> None:
     """Atomically, so scout never reads half a file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tariff-", suffix=".yaml")
-    with os.fdopen(fd, "w") as fh:
-        fh.write(tariff_yaml(now or datetime.now(UTC)))
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(tariff_yaml(now or datetime.now(UTC)))
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 class House:
