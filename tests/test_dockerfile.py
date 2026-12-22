@@ -204,4 +204,3 @@ def test_dockerfile_pins_uv_image():
     else:
         tag = image.rpartition(":")[2]
         assert re.fullmatch(r"v?\d+\.\d+\.\d+", tag), f"uv image must be pinned to an exact version: {image}"
-
