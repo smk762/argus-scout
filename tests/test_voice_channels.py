@@ -342,7 +342,12 @@ async def test_snapcast_sets_volume_and_stream_then_restores_them(tmp_path):
     reader.opened.wait(5)
     async with FakeSnapserver() as snap:
         cfg = snap_cfg(
-            fifo, control=f"tcp://127.0.0.1:{snap.port}", stream="scout", groups=["g1"], volume=70, restore_delay=0
+            fifo,
+            control=f"tcp://127.0.0.1:{snap.port}",
+            stream="scout",
+            groups=["g1"],
+            volume=70,
+            restore_delay=0,
         )
         result = await SnapcastChannel(cfg).play(speech(), message())
     reader.join(10)
@@ -415,7 +420,12 @@ async def test_a_restore_call_that_raises_anything_still_restores_the_rest(tmp_p
     monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
     channel = SnapcastChannel(
         snap_cfg(
-            tmp_path / "x.fifo", control="tcp://snap:1705", stream="scout", groups=["g1"], volume=70, restore_delay=0
+            tmp_path / "x.fifo",
+            control="tcp://snap:1705",
+            stream="scout",
+            groups=["g1"],
+            volume=70,
+            restore_delay=0,
         )
     )
     channel.rpc = SimpleNamespace(call=call)
@@ -444,7 +454,12 @@ async def test_a_cancel_during_the_restore_still_sends_every_revert(tmp_path, mo
     monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
     channel = SnapcastChannel(
         snap_cfg(
-            tmp_path / "x.fifo", control="tcp://snap:1705", stream="scout", groups=["g1"], volume=70, restore_delay=0
+            tmp_path / "x.fifo",
+            control="tcp://snap:1705",
+            stream="scout",
+            groups=["g1"],
+            volume=70,
+            restore_delay=0,
         )
     )
     channel.rpc = SimpleNamespace(call=call)
