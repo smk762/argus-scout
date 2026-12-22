@@ -10,7 +10,7 @@ import os
 import re
 import shutil
 import subprocess
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -251,7 +251,6 @@ def test_simulator_tariff_puts_the_peak_now_at_any_hour(simulator, tmp_path, hou
 
 
 def test_simulator_tariff_normalises_timezone_and_rejects_naive(simulator, tmp_path):
-    from datetime import timezone, timedelta
     # A timezone with +02:00 offset (e.g. 14:00 local should be 12:00 UTC)
     tz = timezone(timedelta(hours=2))
     aware_local = datetime(2026, 1, 1, 14, 0, tzinfo=tz)
