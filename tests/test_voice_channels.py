@@ -1071,4 +1071,3 @@ async def test_a_second_cancel_during_the_buffer_wait_cuts_it_short(tmp_path, mo
         await play
     assert rpc.percent == 30
     assert restored_at and restored_at[0] - first_cancel < 0.5
-
