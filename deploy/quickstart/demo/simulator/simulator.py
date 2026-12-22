@@ -61,6 +61,9 @@ def tariff_yaml(
 ) -> str:
     """A tariff (UTC wall clock, as the demo's scout.yaml) whose ``peak`` started ``before`` ago and ends ``after``
     from now; ``off_peak`` covers the rest of the day."""
+    if now.tzinfo is None:
+        raise ValueError("naive datetime not allowed; expected UTC/aware datetime")
+    now = now.astimezone(UTC)
     start = (now - before).strftime("%H:%M")
     end = (now + after).strftime("%H:%M")
     return (

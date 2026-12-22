@@ -250,6 +250,24 @@ def test_simulator_tariff_puts_the_peak_now_at_any_hour(simulator, tmp_path, hou
     assert next_period_change(tariff, local) == ("off_peak", 40 * 60)
 
 
+def test_simulator_tariff_normalises_timezone_and_rejects_naive(simulator, tmp_path):
+    from datetime import timezone, timedelta
+    # A timezone with +02:00 offset (e.g. 14:00 local should be 12:00 UTC)
+    tz = timezone(timedelta(hours=2))
+    aware_local = datetime(2026, 1, 1, 14, 0, tzinfo=tz)
+    path = tmp_path / "tariff_aware.yaml"
+    simulator.write_tariff(path, aware_local)
+    tariff = TariffFile(str(path)).get()
+    assert tariff is not None
+    # 12:00 UTC should be peak (centred around 12:00 UTC)
+    assert current_period(tariff, datetime(2026, 1, 1, 12, 0)).name == "peak"
+
+    # Naive datetime should be rejected
+    naive = datetime(2026, 1, 1, 12, 0)
+    with pytest.raises(ValueError, match="naive datetime"):
+        simulator.write_tariff(path, naive)
+
+
 def test_simulator_scenarios(simulator):
     clock = iter(range(0, 10_000, 3600)).__next__
     house = simulator.House(None, clock=clock)
