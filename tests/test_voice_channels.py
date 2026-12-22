@@ -989,3 +989,71 @@ async def test_a_cancelled_play_waits_out_the_buffer_before_restoring(tmp_path, 
         await play
     assert rpc.percent == 30  # restored all the same
     assert restored_at and restored_at[0] - cancelled_at >= 0.25
+
+
+async def test_a_play_cancelled_during_the_buffer_wait_waits_out_the_buffer_before_restoring(tmp_path, monkeypatch):
+    """When a play is cancelled after the writer finishes, while waiting for snapcast's buffer to drain, the
+    volume/stream restore must still wait out the buffer delay so the tail isn't heard at the restored volume."""
+    import threading
+
+    rpc, entered, restored_at = StatefulRpc(), threading.Event(), []
+    real_call = rpc.call
+
+    async def call(method, params=None):
+        if method == "Client.SetVolume" and params["volume"]["percent"] == 30:
+            restored_at.append(time.monotonic())
+        return await real_call(method, params)
+
+    rpc.call = call
+
+    def fake_play(cfg, data, duration, stop=None):
+        entered.set()
+        return time.monotonic() - duration
+
+    monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
+    channel = SnapcastChannel(snap_cfg(tmp_path / "x.fifo", control="tcp://snap:1705", volume=70, restore_delay=0.35))
+    channel.rpc = rpc
+    play = asyncio.create_task(channel.play(speech(), message()))
+    assert await asyncio.to_thread(entered.wait, 2)
+    await asyncio.sleep(0.05)
+    cancelled_at = time.monotonic()
+    play.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await play
+    assert rpc.percent == 30  # restored all the same
+    assert restored_at and restored_at[0] - cancelled_at >= 0.25
+
+
+async def test_a_second_cancel_during_the_buffer_wait_cuts_it_short(tmp_path, monkeypatch):
+    """A second cancel while waiting out the buffer cuts the wait short and restores immediately."""
+    import threading
+
+    rpc, entered, restored_at = StatefulRpc(), threading.Event(), []
+    real_call = rpc.call
+
+    async def call(method, params=None):
+        if method == "Client.SetVolume" and params["volume"]["percent"] == 30:
+            restored_at.append(time.monotonic())
+        return await real_call(method, params)
+
+    rpc.call = call
+
+    def fake_play(cfg, data, duration, stop=None):
+        entered.set()
+        return time.monotonic() - duration
+
+    monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
+    channel = SnapcastChannel(snap_cfg(tmp_path / "x.fifo", control="tcp://snap:1705", volume=70, restore_delay=1.0))
+    channel.rpc = rpc
+    play = asyncio.create_task(channel.play(speech(), message()))
+    assert await asyncio.to_thread(entered.wait, 2)
+    await asyncio.sleep(0.05)
+    first_cancel = time.monotonic()
+    play.cancel()
+    await asyncio.sleep(0.05)
+    play.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await play
+    assert rpc.percent == 30
+    assert restored_at and restored_at[0] - first_cancel < 0.5
+
