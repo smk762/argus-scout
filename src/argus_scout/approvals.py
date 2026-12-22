@@ -99,6 +99,242 @@ def guardrail_block(rec: Recommendation) -> str | None:
 # splits its input O(n^2) ways, ``(a+){1,30}`` about as many ways as ``(a+)+``.
 _MAX_OUTER_REPEATS = 3
 
+_SAMPLE_CODES = (
+    ord("a"),
+    ord("A"),
+    ord("z"),
+    ord("Z"),
+    ord("0"),
+    ord("9"),
+    ord(" "),
+    ord("\t"),
+    ord("\n"),
+    ord("_"),
+    ord("-"),
+    ord("."),
+    ord("/"),
+    ord(":"),
+    ord("x"),
+    ord("?"),
+    0x00E9,  # é
+    0x03B1,  # α
+)
+
+
+def _matches_category(cat: Any, code: int) -> bool:
+    try:
+        ch = chr(code)
+    except (ValueError, OverflowError):
+        return False
+    if cat == getattr(_sre, "CATEGORY_DIGIT", None):
+        return ch.isdigit()
+    if cat == getattr(_sre, "CATEGORY_NOT_DIGIT", None):
+        return not ch.isdigit()
+    if cat == getattr(_sre, "CATEGORY_SPACE", None):
+        return ch.isspace()
+    if cat == getattr(_sre, "CATEGORY_NOT_SPACE", None):
+        return not ch.isspace()
+    if cat == getattr(_sre, "CATEGORY_WORD", None):
+        return ch.isalnum() or ch == "_"
+    if cat == getattr(_sre, "CATEGORY_NOT_WORD", None):
+        return not (ch.isalnum() or ch == "_")
+    if cat == getattr(_sre, "CATEGORY_LINEBREAK", None):
+        return code in (10, 11, 12, 13, 0x85, 0x2028, 0x2029)
+    if cat == getattr(_sre, "CATEGORY_NOT_LINEBREAK", None):
+        return code not in (10, 11, 12, 13, 0x85, 0x2028, 0x2029)
+    return False
+
+
+def _matcher_matches_code(op: Any, av: Any, code: int) -> bool:
+    try:
+        ch = chr(code)
+    except (ValueError, OverflowError):
+        return False
+    folded = ch.casefold()
+    if op is _sre.LITERAL:
+        try:
+            lit_ch = chr(av)
+        except (ValueError, OverflowError):
+            return code == av
+        return code == av or folded == lit_ch.casefold()
+    if op is _sre.NOT_LITERAL:
+        try:
+            lit_ch = chr(av)
+        except (ValueError, OverflowError):
+            return code != av
+        return code != av and folded != lit_ch.casefold()
+    if op is _sre.ANY:
+        return code != 10
+    if op is _sre.IN:
+        negate = False
+        items = av
+        if items and items[0][0] is getattr(_sre, "NEGATE", None):
+            negate = True
+            items = items[1:]
+        matched = False
+        for in_op, in_av in items:
+            if in_op is _sre.LITERAL:
+                try:
+                    lit_ch = chr(in_av)
+                except (ValueError, OverflowError):
+                    if code == in_av:
+                        matched = True
+                        break
+                    continue
+                if code == in_av or folded == lit_ch.casefold():
+                    matched = True
+                    break
+            elif in_op is getattr(_sre, "RANGE", None):
+                low, high = in_av
+                if low <= code <= high:
+                    matched = True
+                    break
+                for f in folded:
+                    if low <= ord(f) <= high:
+                        matched = True
+                        break
+                if matched:
+                    break
+            elif in_op is getattr(_sre, "CATEGORY", None):
+                if _matches_category(in_av, code):
+                    matched = True
+                    break
+        return not matched if negate else matched
+    return False
+
+
+def _collect_codes(op: Any, av: Any) -> set[int]:
+    codes: set[int] = set()
+    if op is _sre.LITERAL:
+        codes.add(av)
+        try:
+            ch = chr(av)
+            codes.add(ord(ch.lower()))
+            codes.add(ord(ch.upper()))
+        except (ValueError, OverflowError):
+            pass
+    elif op is _sre.NOT_LITERAL:
+        codes.add(av)
+        if av > 0:
+            codes.add(av - 1)
+        codes.add(av + 1)
+    elif op is _sre.IN:
+        items = av
+        if items and items[0][0] is getattr(_sre, "NEGATE", None):
+            items = items[1:]
+        for in_op, in_av in items:
+            if in_op is _sre.LITERAL:
+                codes.add(in_av)
+                try:
+                    ch = chr(in_av)
+                    codes.add(ord(ch.lower()))
+                    codes.add(ord(ch.upper()))
+                except (ValueError, OverflowError):
+                    pass
+            elif in_op is getattr(_sre, "RANGE", None):
+                low, high = in_av
+                codes.add(low)
+                codes.add(high)
+                try:
+                    codes.add(ord(chr(low).lower()))
+                    codes.add(ord(chr(high).lower()))
+                    codes.add(ord(chr(low).upper()))
+                    codes.add(ord(chr(high).upper()))
+                except (ValueError, OverflowError):
+                    pass
+                if high > low:
+                    codes.add((low + high) // 2)
+    return codes
+
+
+def _two_matchers_overlap(m1: tuple[Any, Any], m2: tuple[Any, Any]) -> bool:
+    op1, av1 = m1
+    op2, av2 = m2
+    if op1 is _sre.ANY and op2 is _sre.ANY:
+        return True
+    if op1 is _sre.LITERAL and op2 is _sre.LITERAL:
+        try:
+            return av1 == av2 or chr(av1).casefold() == chr(av2).casefold()
+        except (ValueError, OverflowError):
+            return av1 == av2
+    candidates = _collect_codes(op1, av1) | _collect_codes(op2, av2) | set(_SAMPLE_CODES)
+    return any(_matcher_matches_code(op1, av1, c) and _matcher_matches_code(op2, av2, c) for c in candidates)
+
+
+def _first_matchers(items: Any) -> tuple[bool, list[tuple[Any, Any]]]:
+    """Return (can_match_empty, list_of_first_char_matchers)."""
+    matchers: list[tuple[Any, Any]] = []
+    can_be_empty = True
+    for op, av in items:
+        if op in (_sre.ASSERT, _sre.ASSERT_NOT) or op is getattr(_sre, "AT", None):
+            continue
+        if op is _sre.SUBPATTERN:
+            sub_empty, sub_matchers = _first_matchers(av[-1])
+            matchers.extend(sub_matchers)
+            if not sub_empty:
+                can_be_empty = False
+                break
+        elif op is _sre.BRANCH:
+            branch_empty = False
+            for branch in av[1]:
+                b_empty, b_matchers = _first_matchers(branch)
+                matchers.extend(b_matchers)
+                if b_empty:
+                    branch_empty = True
+            if not branch_empty:
+                can_be_empty = False
+                break
+        elif op in (_sre.MAX_REPEAT, _sre.MIN_REPEAT, _sre.POSSESSIVE_REPEAT):
+            low, _high, inner = av
+            inner_empty, inner_matchers = _first_matchers(inner)
+            matchers.extend(inner_matchers)
+            if low > 0 and not inner_empty:
+                can_be_empty = False
+                break
+        elif op is _sre.ATOMIC_GROUP:
+            g_empty, g_matchers = _first_matchers(av)
+            matchers.extend(g_matchers)
+            if not g_empty:
+                can_be_empty = False
+                break
+        elif op is _sre.GROUPREF_EXISTS:
+            _group, yes, no = av
+            yes_empty, yes_matchers = _first_matchers(yes)
+            matchers.extend(yes_matchers)
+            no_empty = True
+            if no is not None:
+                no_empty, no_matchers = _first_matchers(no)
+                matchers.extend(no_matchers)
+            if not (yes_empty or no_empty):
+                can_be_empty = False
+                break
+        elif op in (_sre.LITERAL, _sre.NOT_LITERAL, _sre.ANY, _sre.IN):
+            matchers.append((op, av))
+            can_be_empty = False
+            break
+        else:
+            return True, matchers
+    return can_be_empty, matchers
+
+
+def _branches_overlap(branches: Iterable[Any]) -> bool:
+    """Whether any pair of alternation branches can match overlapping prefixes."""
+    branch_list = list(branches)
+    if len(branch_list) < 2:
+        return False
+    parsed_branches = [_first_matchers(b) for b in branch_list]
+    if any(can_empty for can_empty, _ in parsed_branches):
+        return True
+    for i in range(len(parsed_branches)):
+        _, matchers_i = parsed_branches[i]
+        for j in range(i + 1, len(parsed_branches)):
+            _, matchers_j = parsed_branches[j]
+            for mi in matchers_i:
+                for mj in matchers_j:
+                    if _two_matchers_overlap(mi, mj):
+                        return True
+    return False
+
 
 def _nested_repeat(items: Any, outer: float = 1) -> bool:
     """Whether a parsed pattern runs something that repeats a variable number of times more than
@@ -126,6 +362,8 @@ def _nested_repeat(items: Any, outer: float = 1) -> bool:
             if _nested_repeat(av[-1], outer):
                 return True
         elif op is _sre.BRANCH:
+            if outer > _MAX_OUTER_REPEATS and _branches_overlap(av[1]):
+                return True
             if any(_nested_repeat(branch, outer) for branch in av[1]):
                 return True
         elif op in (_sre.ASSERT, _sre.ASSERT_NOT):
@@ -145,9 +383,9 @@ def check_pattern(pattern: str) -> str:
 
     A rule's pattern runs against every proposal, in the analysis cycle, and Python's ``re`` has no timeout, so one
     that backtracks catastrophically would stall scout. A variable repeat inside an unbounded repeat, or inside
-    repeats bounded above :data:`_MAX_OUTER_REPEATS` (``(a+)+``, ``(\\w+\\s?)*``, ``(.*,)*``, ``(a+){1,30}``), is the
-    usual cause, and is refused. Overlapping alternatives (``(a|a)*``) are not caught; patterns are capped in length
-    where they come in over HTTP.
+    repeats bounded above :data:`_MAX_OUTER_REPEATS` (``(a+)+``, ``(\\w+\\s?)*``, ``(.*,)*``, ``(a+){1,30}``), or an
+    alternation with overlapping branch prefixes under such a repeat (``(a|aa)*``, ``(a|a)+``), is refused. Patterns
+    are capped in length where they come in over HTTP.
 
     A pattern ``re`` can parse but not compile (a look-behind of variable width), or refuses with something other
     than ``re.error`` (a repeat count or a nesting depth beyond its limits), is a :class:`ValueError` too: a rule
