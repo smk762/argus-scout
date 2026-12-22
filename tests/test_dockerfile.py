@@ -188,3 +188,19 @@ def test_indented_and_continued_env_lines_are_read(tmp_path, monkeypatch):
     dockerfile.write_text('FROM x\n  ENV A=1 \\\n      B="two words"\nCMD ["a"]\n')
     monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
     assert _image_env() == {"A": "1", "B": "two words"}
+
+
+def test_dockerfile_pins_uv_image():
+    """The build-tool image must be pinned to a specific version tag or digest, not a mutable tag like latest."""
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    match = re.search(r"--from=([^\s]+)", dockerfile)
+    assert match, "the Dockerfile has no COPY --from stage"
+    image = match.group(1)
+    assert "ghcr.io/astral-sh/uv" in image
+    assert not image.endswith(":latest"), f"uv image must not use mutable tag :latest: {image}"
+    if "@sha256:" in image:
+        digest = image.rpartition("@")[2]
+        assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+    else:
+        tag = image.rpartition(":")[2]
+        assert re.fullmatch(r"v?\d+\.\d+\.\d+", tag), f"uv image must be pinned to an exact version: {image}"
