@@ -158,13 +158,38 @@ def test_a_pattern_that_repeats_a_repeat_is_refused(standing, pattern):
 @pytest.mark.parametrize(
     "pattern",
     [
+        "(a|aa)*",
+        "(a|a)+",
+        "(a|ab)*",
+        "(\\d+|\\w+)*",
+        "(a|.)+",
+        "(aa|b|aa)*",
+        "(a|)*",
+    ],
+)
+def test_overlapping_alternation_inside_a_repeat_is_refused(standing, pattern):
+    from argus_scout.approvals import check_pattern
+
+    with pytest.raises(ValueError, match="repeats a repeat"):
+        check_pattern(pattern)
+    approvals = standing(f"rules:\n  - id: slow\n    analyzer: power\n    title_pattern: '{pattern}'\n")
+    assert approvals.rules() == []
+    with pytest.raises(ValueError, match="repeats a repeat"):
+        StandingApprovals().add_from(rec(), "analyzer", title_pattern=pattern)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
         "(defer|shift).*off-?peak",
+        "(defer|shift)+",
         "fan curve",
         "(\\d+\\.){3}\\d+",
         "(a+){2}",
         "(ab){1,30}",
         "(a++)+",
         "(?>a+)+",
+        "(?>a|aa)*",
         "(x)?(?(1)a+|b)",
         "(?>ab+)c",
     ],
