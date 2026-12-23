@@ -622,3 +622,22 @@ def test_the_simulator_listens_on_loopback_unless_compose_asks_and_publishes_on_
     command = service["command"]
     assert simulator.parse_args(command[2:]).host == "0.0.0.0"
     assert service["ports"] == ["127.0.0.1:9101:9101"]
+
+
+def test_write_tariff_cleans_up_temp_file_on_error(simulator, tmp_path):
+    tariff_path = tmp_path / "tariff.yaml"
+
+    class SimulatedError(Exception):
+        pass
+
+    import unittest.mock
+
+    with unittest.mock.patch.object(simulator, "tariff_yaml", side_effect=SimulatedError):
+        import pytest
+
+        with pytest.raises(SimulatedError):
+            simulator.write_tariff(tariff_path)
+
+    # Ensure no leftover dotfiles in tmp_path
+    dotfiles = list(tmp_path.glob(".tariff-*.yaml"))
+    assert dotfiles == []
