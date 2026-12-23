@@ -3,7 +3,9 @@
 A source is where status events come from: a CI job, a backup script, Alertmanager, anything that can say
 "this is wrong" in JSON. Scout records each event in its inbox, and the heartbeat policy decides whether it's
 worth a status update. Sources only produce events. Nothing a source sends can make scout act, and a poller only
-fetches the one status endpoint its config names: it never connects to the hosts it reports on.
+asks the one status endpoint its config names: it never connects to the hosts it reports on. If that endpoint
+answers with a redirect, the poller follows it only to a public address and without the credentials (see
+[`json_poll`](#json_poll), "Auth and limits").
 
 Three kinds are built in, and others come from plugins:
 
