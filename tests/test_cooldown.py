@@ -203,6 +203,16 @@ def test_unknown_marks_persist_and_are_pruned_with_their_rule(tmp_path):
         assert UNKNOWN_AT in store.load_signal_pending()
 
 
+@pytest.mark.parametrize("key", ["rejection_ttl", "expires_after"])
+def test_a_zero_rejection_ttl_or_expires_after_is_refused(key):
+    """Zero is never what was meant: a zero expires_after falls back to the engine's default, and a zero
+    rejection_ttl forgets a rejection at once. clear_after may be zero (retire as soon as the instance is absent)."""
+    assert getattr(SignalRule.model_validate(rule(**{key: "14d"})), key) == timedelta(days=14)
+    for zero in ("0s", 0):
+        with pytest.raises(ValidationError, match=f"{key}\\n.*longer than 0s"):
+            SignalRule.model_validate(rule(**{key: zero}))
+
+
 SIGNALS = """
 rules:
   - name: disk-filling

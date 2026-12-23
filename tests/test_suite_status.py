@@ -176,7 +176,11 @@ def network_imports(source: str) -> set[str]:
 
     An import by name (``importlib.import_module``, ``__import__``) could load anything, so it fails closed: it is
     reported whatever it names, including aliased imports, references, ``importlib``/``builtins`` imports, and
-    ``getattr``/``__dict__`` access on them. The suite modules need none of those."""
+    ``getattr``/``__dict__`` access on them. The suite modules need none of those.
+
+    ``from pkg import *`` brings in whatever ``pkg`` holds, so it counts as every network module under ``pkg``. A
+    relative import (``from .x import y``) names only argus_scout's own modules, none of which is a client listed
+    here, so it is recorded under its dotted name and matches nothing."""
     names: set[str] = set()
     dynamic: set[str] = set()
     for node in ast.walk(ast.parse(source)):
@@ -186,8 +190,10 @@ def network_imports(source: str) -> set[str]:
                 if alias.name.split(".")[0] in DYNAMIC_MODULES:
                     dynamic.add(f"<{alias.name}>")
         elif isinstance(node, ast.ImportFrom):
-            module = node.module or ""
+            module = "." * node.level + (node.module or "")
             names |= {module} | {f"{module}.{a.name}" for a in node.names}
+            if any(a.name == "*" for a in node.names):
+                names |= {m for m in NETWORK_MODULES if m.startswith(module + ".")}
             if module.split(".")[0] in DYNAMIC_MODULES:
                 dynamic.add(f"<{module}>")
             for alias in node.names:
@@ -261,6 +267,15 @@ def test_the_suite_modules_have_no_network_client_of_their_own():
 def test_the_network_import_check_bites(source):
     assert network_imports(source)
     assert network_imports("from argus_cortex import peers\nfrom urllib.parse import urlsplit\nimport ast") == set()
+
+
+def test_a_star_import_counts_as_every_network_module_under_its_package():
+    assert network_imports("from argus_cortex import *") == {"argus_cortex.net"}
+    assert network_imports("from urllib import *") == {"urllib.request"}
+    assert network_imports("from http import *") == {"http.client"}
+    assert network_imports("from httpx import *") == {"httpx", "httpx.*"}
+    # A star import from a package with no network module under it, and a relative import of scout's own modules.
+    assert network_imports("from argus_cortex.peers import *\nfrom . import net\nfrom .socket import x") == set()
 
 
 # --- states ----------------------------------------------------------------------------------------------------
