@@ -76,7 +76,7 @@ modules:
       valid_status_codes: [200]
       follow_redirects: false
       fail_if_body_not_matches_regexp:
-        - '"status"\s*:\s*"ok"'
+        - '^\s*\{[^{}]*"status"\s*:\s*"ok"'
 ```
 
 The module succeeds only when `/health` answers `200` and its body says `"status": "ok"`. A service on
