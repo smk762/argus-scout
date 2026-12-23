@@ -78,7 +78,7 @@ approval and each template fallback.
 | Tariff rate | `scout_tariff_rate{period}` | scout, from the tariff file |
 | Signal rules | `scout_signal_rule_up{rule}`, `scout_signal_rule_hits{rule}` | scout's last analysis cycle |
 | Recommendations, approvals | `scout_recommendations{status}`, `scout_approvals_total{source}` | scout's store |
-| Reports, deliveries | `scout_reports_total{kind,path,fallback_reason}`, `scout_deliveries_total{channel,result}` | scout's store |
+| Reports, deliveries | `scout_reports{kind,path,fallback_reason}`, `scout_deliveries{channel,result}` | scout's store |
 | Model calls, jobs | `scout_usage_used`, `scout_usage_limit`, `scout_job_*` | scout |
 
 `tests/test_demo.py` fails if the dashboard or the demo's rules query a series that nothing publishes.

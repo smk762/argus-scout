@@ -143,22 +143,84 @@ def test_the_gitignore_check_reads_patterns_not_tokens(text, ignored):
     assert gitignore_matches(text, ".env") is ignored
 
 
+def _env_file_paths(value: object) -> list[str]:
+    """Extract file paths from a compose ``env_file`` setting (string, list of strings, or list of mappings)."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        paths: list[str] = []
+        for item in value:
+            if isinstance(item, str):
+                paths.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("path"), str):
+                paths.append(item["path"])
+        return paths
+    return []
+
+
+def key_passthrough_violations(
+    compose: dict, raw_text: str, base_dir: Path, key: str = "ANTHROPIC_API_KEY"
+) -> list[str]:
+    """Ways a compose file could pass ``key`` into a container: explicit references in ``environment``/``command``/
+    ``entrypoint``/anchors, ``$KEY`` interpolation, ``env_file`` pointing at a ``.env`` or a file mentioning ``key``,
+    or service/top-level ``secrets``."""
+    violations: list[str] = []
+    if re.search(rf"\$\{{?{re.escape(key)}", raw_text):
+        violations.append(f"raw text interpolates {key}")
+    if compose.get("secrets"):
+        violations.append(f"top-level secrets: {sorted(compose['secrets'])}")
+    for name, service in (compose.get("services") or {}).items():
+        if not isinstance(service, dict):
+            continue
+        if key in str(service):
+            violations.append(f"{name}: references {key}")
+        if service.get("secrets"):
+            violations.append(f"{name}: uses secrets")
+        for rel in _env_file_paths(service.get("env_file")):
+            resolved = (base_dir / rel).resolve()
+            if resolved.name == ".env" or resolved.name.endswith(".env"):
+                violations.append(f"{name}: env_file {rel!r} reads a .env file")
+            elif resolved.is_file() and key in resolved.read_text(errors="ignore"):
+                violations.append(f"{name}: env_file {rel!r} contains {key}")
+    return violations
+
+
 def test_demo_runs_no_local_model_or_voice_and_never_shadows_the_key():
     """Claude over the API, echo and mask by URL: the overlays start no model or speech container. The API key lives
     in the gitignored .env beside the config; compose must not pass it through, because an unset shell variable
     becomes an empty one, which shadows the file (a .env never overrides the environment)."""
-    demo, voice = compose_file("compose.demo.yaml")["services"], compose_file("compose.voice.yaml")["services"]
+    demo_doc, voice_doc = compose_file("compose.demo.yaml"), compose_file("compose.voice.yaml")
+    demo, voice = demo_doc["services"], voice_doc["services"]
     assert demo["ollama"]["profiles"] == ["ollama"] and demo["ollama-pull"]["profiles"] == ["ollama"]
     assert set(voice) == {"scout", "first-brief"}, "voice uses the operator's echo and mask by URL"
     # The whole service, not only ``environment``: ``env_file``, ``secrets``, ``command``, ``entrypoint`` or an
     # anchor merged in could carry it too. Every service, and no ``$ANTHROPIC_API_KEY`` interpolation anywhere.
-    for file, services in (("compose.demo.yaml", demo), ("compose.voice.yaml", voice)):
-        for name, service in services.items():
-            assert "ANTHROPIC_API_KEY" not in str(service), f"{file}: {name} passes ANTHROPIC_API_KEY through"
-        assert not re.search(r"\$\{?ANTHROPIC_API_KEY", (QUICKSTART / file).read_text()), file
+    for file, doc in (("compose.demo.yaml", demo_doc), ("compose.voice.yaml", voice_doc)):
+        violations = key_passthrough_violations(doc, (QUICKSTART / file).read_text(), QUICKSTART)
+        assert violations == [], f"{file}: {violations}"
     assert gitignored(CONFIG, ".env"), "the demo's .env (the API key, the token) must be gitignored"
     assert "ollama" not in demo["scout"]["depends_on"]
     assert "ANTHROPIC_API_KEY" not in shell_function(DEMO / "demo.sh", "ensure_env"), "demo.sh never writes the key"
+
+
+def test_key_passthrough_check_catches_env_file_and_secrets(tmp_path):
+    """The passthrough check must detect ``env_file`` and ``secrets`` even when ``ANTHROPIC_API_KEY`` never appears
+    in the service dict."""
+    custom_env = tmp_path / "custom.vars"
+    custom_env.write_text("ANTHROPIC_API_KEY=sk-test\n")
+    assert key_passthrough_violations({"services": {"scout": {"env_file": "./demo/config/.env"}}}, "", tmp_path)
+    assert key_passthrough_violations(
+        {"services": {"scout": {"env_file": [{"path": "custom.vars", "required": False}]}}}, "", tmp_path
+    )
+    assert key_passthrough_violations({"services": {"scout": {"secrets": ["api_key"]}}}, "", tmp_path)
+    assert key_passthrough_violations(
+        {"secrets": {"api_key": {"file": "./demo/config/.env"}}, "services": {}}, "", tmp_path
+    )
+    assert key_passthrough_violations({"services": {"scout": {"environment": ["ANTHROPIC_API_KEY"]}}}, "", tmp_path)
+    assert key_passthrough_violations(
+        {"services": {"scout": {"command": ["sh", "-c", "echo ANTHROPIC_API_KEY"]}}}, "", tmp_path
+    )
+    assert key_passthrough_violations({"services": {"scout": {"image": "argus-scout"}}}, "", tmp_path) == []
 
 
 def shell_function(path: Path, name: str) -> str:
@@ -168,13 +230,32 @@ def shell_function(path: Path, name: str) -> str:
     return match.group(1)
 
 
+def strip_shell_comment(line: str) -> str:
+    """``line`` up to its comment. A ``#`` starts one only at the start of a word and outside quotes: not in
+    ``$#``, ``${#arr[@]}``, ``a#b``, ``"issue #3"`` or after a backslash. Quotes are tracked within the line."""
+    quote, i = "", 0
+    while i < len(line):
+        ch = line[i]
+        if ch == "\\" and quote != "'":
+            i += 2  # the next character is escaped, whatever it is
+            continue
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (i == 0 or line[i - 1].isspace()):
+            return line[:i]
+        i += 1
+    return line
+
+
 def live_shell_statements(body: str) -> list[str]:
     """Executable statements in a shell function body: comments and blank lines dropped."""
     out = []
     for line in body.splitlines():
-        code = line.split("#", 1)[0].rstrip()
-        if code.strip():
-            out.append(code.strip())
+        code = strip_shell_comment(line).strip()
+        if code:
+            out.append(code)
     return out
 
 
@@ -190,6 +271,15 @@ def test_live_shell_statements_ignore_commented_chmod():
     body = '  # chmod 1777 "$HERE/config/house"\n  true\n'
     assert live_shell_statements(body) == ["true"]
     assert 'chmod 1777 "$HERE/config/house"' not in live_shell_statements(body)
+
+
+def test_live_shell_statements_cut_only_at_a_real_comment():
+    """A ``#`` inside a word or a quoted string is code: cutting there hid the rest of the statement from a check."""
+    kept = ["[ $# -eq 0 ]", 'echo "issue #3"', "echo 'a # b'", "n=${#args[@]}", "echo a#b", "echo \\# not one"]
+    assert live_shell_statements("\n".join(kept)) == kept
+    assert live_shell_statements("  true # then a comment\n") == ["true"]
+    assert live_shell_statements('echo "it\'s" \'a "b"\' # trailing\n') == ['echo "it\'s" \'a "b"\'']
+    assert live_shell_statements("dc() { # shellcheck disable=SC2046\n\t# only a comment\n") == ["dc() {"]
 
 
 def test_the_simulator_sees_only_its_tariff_directory_and_runs_unprivileged(tmp_path):
@@ -217,7 +307,11 @@ def test_the_simulator_sees_only_its_tariff_directory_and_runs_unprivileged(tmp_
 def test_grafana_takes_no_login_so_its_default_admin_opens_nothing():
     grafana = compose_file("compose.demo.yaml")["services"]["grafana"]
     env = grafana["environment"]
+    # Anonymous access is off unless enabled, and the Viewer role below means nothing without it. Compared as
+    # text: compose passes an unquoted YAML true through as "True", which Grafana does not read as true.
+    assert env["GF_AUTH_ANONYMOUS_ENABLED"] == "true"
     assert env["GF_AUTH_ANONYMOUS_ORG_ROLE"] == "Viewer"
+    assert not {"GF_SECURITY_ADMIN_USER", "GF_SECURITY_ADMIN_PASSWORD"} & set(env), "no admin login is configured"
     assert env["GF_AUTH_DISABLE_LOGIN_FORM"] == "true" and env["GF_AUTH_BASIC_ENABLED"] == "false"
     # Hard-coded loopback host: anonymous Viewer must never be published off 127.0.0.1 via an env override.
     assert grafana["ports"] and all(str(p).startswith("127.0.0.1:") for p in grafana["ports"])
@@ -333,7 +427,7 @@ def test_dashboard_queries_only_metrics_that_exist(simulator):
         for name in metric_names(expr):
             assert name in known or name.startswith("node_"), f"{name!r} in {expr!r} is not exported by anything"
     used = set().union(*(metric_names(e) for e in exprs))
-    assert {"scout_signal_rule_up", "scout_reports_total", "scout_recommendations", "scout_approvals_total"} <= used
+    assert {"scout_signal_rule_up", "scout_reports", "scout_recommendations", "scout_approvals_total"} <= used
 
 
 def test_dashboard_check_bites(simulator):

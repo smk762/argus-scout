@@ -237,6 +237,8 @@ async def fetch_json(
         return json.loads(reply.body)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise SourceError(f"{cfg.name}: the response is not JSON") from exc
+    except RecursionError as exc:  # nesting deeper than ``json`` reads fits well inside MAX_BYTES
+        raise SourceError(f"{cfg.name}: the response is nested too deeply to read") from exc
 
 
 async def poll_once(

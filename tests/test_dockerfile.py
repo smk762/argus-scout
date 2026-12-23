@@ -56,11 +56,11 @@ def _env_settings(lines: list[str]) -> dict[str, str]:
     ``NAME value`` (the rest of the line is the value). Continuations are already joined by :func:`_instructions`."""
     env: dict[str, str] = {}
     for rest in lines:
-        words = shlex.split(rest)
-        if words and "=" not in words[0]:  # ENV NAME value with spaces
-            env[words[0]] = rest.split(None, 1)[1].strip() if len(words) > 1 else ""
+        name, _, value = rest.strip().partition(" ")
+        if name and "=" not in name:  # ENV NAME value: the value is free text, quotes and all, so never tokenised
+            env[name] = value.strip()
             continue
-        for word in words:
+        for word in shlex.split(rest):
             name, sep, value = word.partition("=")
             assert sep and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name), f"unreadable ENV setting {word!r}"
             env[name] = value
@@ -176,6 +176,9 @@ def test_image_command_parse_is_strict(args):
         (["A=1 B=2"], {"A": "1", "B": "2"}),  # several settings on one line
         (['X="a b" Y=c'], {"X": "a b", "Y": "c"}),  # a quoted value keeps its space
         (["NAME some value"], {"NAME": "some value"}),  # the legacy space-separated form
+        (["GREETING don't"], {"GREETING": "don't"}),  # whose value is free text: an unpaired quote is no error
+        (['MOTTO   say "hi" now'], {"MOTTO": 'say "hi" now'}),
+        (["EMPTY"], {"EMPTY": ""}),
         (["A=1   B=2"], {"A": "1", "B": "2"}),  # a joined continuation leaves extra spaces
     ],
 )

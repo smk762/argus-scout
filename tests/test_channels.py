@@ -427,6 +427,38 @@ def stub_fetcher(*statuses):
     return fetcher, seen
 
 
+def documented_verifier():
+    """The receiver-side check docs/channels.md gives, as a function: the page's own code, not a copy of it."""
+    page = (Path(__file__).resolve().parent.parent / "docs" / "channels.md").read_text()
+    section = page[page.index("To verify a signature") :]
+    code = section[section.index("```python\n") + len("```python\n") :].split("```", 1)[0]
+
+    def verify(request: httpx.Request, *, body: bytes | None = None, seen: tuple[str, ...] = ()) -> bool:
+        scope = {"request": request, "body": request.content if body is None else body, "secret": b"shh"}
+        scope["timestamp"] = request.headers["X-Scout-Timestamp"]
+        exec(code, {**scope, "seen": set(seen)}, result := {})  # noqa: S102 — the repo's own docs
+        return bool(result["ok"])
+
+    return verify
+
+
+async def test_the_documented_verifier_refuses_a_stale_altered_or_repeated_delivery():
+    """What the page tells a receiver to do must hold against what scout really sends: a captured request is
+    refused once its timestamp is old, and a repeat is caught by the signed body's id whatever the header says."""
+    fetcher, sent = stub_fetcher(200, 200)
+    message, now = Delivery.from_event(event()), datetime.now(UTC)
+    await post(HOOK, message, environ=ENV, fetcher=fetcher, now=now)
+    await post(HOOK, message, environ=ENV, fetcher=fetcher, now=now - timedelta(minutes=10))
+    fresh, stale = sent
+    verify = documented_verifier()
+    assert verify(fresh)
+    assert not verify(stale), "a correctly signed delivery from ten minutes ago is a replay"
+    assert not verify(fresh, body=fresh.content.replace(b"chat", b"chit"))
+    fresh.headers["X-Scout-Delivery"] = "another-id"  # unsigned, so a replay can change it: the body's id decides
+    assert not verify(fresh, seen=(message.key,))
+    assert json.loads(fresh.content)["delivery_id"] == message.key
+
+
 async def test_webhook_payload_and_signature():
     fetcher, seen = stub_fetcher(200)
     message = Delivery.from_event(event(link="https://ui.example/x"))

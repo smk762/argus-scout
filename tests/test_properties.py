@@ -424,9 +424,13 @@ def repeats_a_repeat(node: Node, outer: float = 1) -> bool:
             return True
         return repeats_a_repeat(node.kids[0], outer * runs)
     if node.kind == "alt":
+        from re._constants import BRANCH
         from re._parser import parse as sre_parse
 
-        if outer > MOST_OUTER_RUNS and _branches_overlap([sre_parse(to_regex(k)) for k in node.kids]):
+        # Read as re reads the whole alternation: it turns one of single characters into a set (``a|\w`` is
+        # ``[a\w]``, which has no branches left to overlap) and takes a shared prefix out of the branches.
+        branches = [av[1] for op, av in sre_parse(to_regex(node)) if op is BRANCH]
+        if outer > MOST_OUTER_RUNS and any(_branches_overlap(kids) for kids in branches):
             return True
         return any(repeats_a_repeat(kid, outer) for kid in node.kids)
     if node.kind == "cond" and outer > MOST_OUTER_RUNS:
