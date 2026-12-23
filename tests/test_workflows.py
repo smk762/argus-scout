@@ -110,4 +110,3 @@ def test_patch_releases_with_breaking_changes_explain_patch_release() -> None:
         notes = _release_notes(changelog, version)
         assert "Breaking" in notes, f"{version} must label breaking changes"
         assert "patch release" in notes, f"{version} must explain why breaking changes were in a patch release"
-
