@@ -18,5 +18,7 @@ modules:
       valid_status_codes: [200]
       follow_redirects: false
       preferred_ip_protocol: ip4
+      # The top-level "status", wherever the key sits: the part before it skips whole strings and whole objects, up
+      # to three deep (RE2 has no recursion), so a "status" inside `checks` never counts.
       fail_if_body_not_matches_regexp:
-        - '^\s*\{[^{}]*"status"\s*:\s*"ok"'
+        - '^\s*\{(?:[^{}"]|"(?:[^"\\]|\\.)*"|\{(?:[^{}"]|"(?:[^"\\]|\\.)*"|\{(?:[^{}"]|"(?:[^"\\]|\\.)*"|\{(?:[^{}"]|"(?:[^"\\]|\\.)*")*\})*\})*\})*"status"\s*:\s*"ok"'

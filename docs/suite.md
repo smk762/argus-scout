@@ -76,13 +76,15 @@ modules:
       valid_status_codes: [200]
       follow_redirects: false
       fail_if_body_not_matches_regexp:
-        - '^\s*\{[^{}]*"status"\s*:\s*"ok"'
+        - '^\s*\{(?:[^{}"]|"(?:[^"\\]|\\.)*"|\{(?:[^{}"]|"(?:[^"\\]|\\.)*"|\{(?:[^{}"]|"(?:[^"\\]|\\.)*"|\{(?:[^{}"]|"(?:[^"\\]|\\.)*")*\})*\})*\})*"status"\s*:\s*"ok"'
 ```
 
 The module succeeds only when `/health` answers `200` and its body says `"status": "ok"`. The regexp reads the
-`status` field of argus-cortex's `ServiceHealth` body (`service-health-schema.json` in argus-cortex) and nothing
-else: the `\s*` takes a compact body or an indented one, and where the key sits in the body doesn't matter. A test
-holds the regexp here and the one the quickstart ships to a real `ServiceHealth` body in each state. A service on
+top-level `status` field of argus-cortex's `ServiceHealth` body (`service-health-schema.json` in argus-cortex) and
+nothing else: the `\s*` takes a compact body or an indented one, and where the key sits in the body doesn't matter,
+because the part before it skips whole strings and whole objects. It skips objects up to three deep (`checks` is two);
+a service that writes anything deeper before `status` reads as `degraded`. Tests hold the regexp here and the one the
+quickstart ships to a real `ServiceHealth` body in each state, and to bodies with `status` last. A service on
 argus-cortex's `ServiceHealth` answers `200` for `ok` and `degraded` and `503` while `starting`, so the two series
 tell the four cases apart:
 
