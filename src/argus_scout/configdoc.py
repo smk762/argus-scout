@@ -107,9 +107,13 @@ def _one_line(text: str) -> str:
 
 def _code(value: Any) -> str:
     """``value`` as inline code fit for a table cell: ``|`` escaped (a table splits on it even inside code), a line
-    break made a space, and a value with a backtick fenced with two and padded, as CommonMark reads it."""
+    break made a space, and a value with a backtick fenced with one more than its longest run of them and padded, as
+    CommonMark reads it (a fence of two closes at the first pair of backticks in the value)."""
     text = _one_line(str(value)).replace("|", "\\|")
-    return f"`` {text} ``" if "`" in text else f"`{text}`"
+    if "`" not in text:
+        return f"`{text}`"
+    fence = "`" * (max(len(run) for run in re.findall("`+", text)) + 1)
+    return f"{fence} {text} {fence}"
 
 
 def _validated_name(metadata: list[Any]) -> str | None:
