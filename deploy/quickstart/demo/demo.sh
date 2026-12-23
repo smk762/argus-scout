@@ -120,7 +120,7 @@ cmd_up() {
   fi
   dc up -d --build
   say "Up"
-  note "Grafana:   http://${GRAFANA_PUBLISH:-127.0.0.1:3000}/d/scout-demo"
+  note "Grafana:   http://127.0.0.1:${GRAFANA_PORT:-3000}/d/scout-demo"
   note "Scout:     $SCOUT/wall"
   if [[ -f "$VOICE_MARK" ]]; then
     note "The face:  ${ARGUS_MASK_URL%/}/?face=stock-01   (click once to allow sound)"

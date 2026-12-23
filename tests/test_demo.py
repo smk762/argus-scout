@@ -381,13 +381,16 @@ def test_demo_report_sends_report_kind_as_one_json_string(tmp_path, kind, no_llm
 
 
 def test_grafana_takes_no_login_so_its_default_admin_opens_nothing():
-    env = compose_file("compose.demo.yaml")["services"]["grafana"]["environment"]
+    grafana = compose_file("compose.demo.yaml")["services"]["grafana"]
+    env = grafana["environment"]
     # Anonymous access is off unless enabled, and the Viewer role below means nothing without it. Compared as
     # text: compose passes an unquoted YAML true through as "True", which Grafana does not read as true.
     assert env["GF_AUTH_ANONYMOUS_ENABLED"] == "true"
     assert env["GF_AUTH_ANONYMOUS_ORG_ROLE"] == "Viewer"
     assert not {"GF_SECURITY_ADMIN_USER", "GF_SECURITY_ADMIN_PASSWORD"} & set(env), "no admin login is configured"
     assert env["GF_AUTH_DISABLE_LOGIN_FORM"] == "true" and env["GF_AUTH_BASIC_ENABLED"] == "false"
+    # Hard-coded loopback host: anonymous Viewer must never be published off 127.0.0.1 via an env override.
+    assert grafana["ports"] and all(str(p).startswith("127.0.0.1:") for p in grafana["ports"])
 
 
 def test_demo_is_published_on_loopback_only_and_writes_need_a_token():
