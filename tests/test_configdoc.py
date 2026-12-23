@@ -91,6 +91,27 @@ def test_literal_and_enum_values_are_escaped_for_a_table_cell():
     assert type_name(Odd, {}) == "`a\\|b` \\| `` x`y ``"
 
 
+def test_a_line_break_in_a_value_or_a_description_stays_in_its_table_row():
+    from typing import Literal
+
+    from argus_scout.configdoc import _cell, type_name
+
+    assert type_name(Literal["a\nb", "c\r\nd"], {}) == "`a b` \\| `c d`"
+    assert _cell("first line\nsecond | line") == "first line second \\| line"
+    assert _cell("one line") == "one line"
+
+
+def test_a_value_with_a_run_of_backticks_gets_a_fence_longer_than_the_run():
+    from typing import Literal
+
+    from argus_scout.configdoc import _code, type_name
+
+    assert _code("a`b") == "`` a`b ``"
+    assert _code("a``b") == "``` a``b ```"  # a fence of two would close at the value's own pair
+    assert _code("```") == "```` ``` ````"
+    assert type_name(Literal["x``y", "z"], {}) == "``` x``y ``` \\| `z`"
+
+
 def test_echo_url_is_required_only_without_peer():
     # services.echo.url may be left out when peer is set (the suite-wide URL is read instead), so the table must not
     # call it plainly required: a peer-only config is valid.
