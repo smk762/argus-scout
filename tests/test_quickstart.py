@@ -3,6 +3,7 @@ whose services agree with that config, and pinned images."""
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from urllib.parse import urlparse
@@ -169,3 +170,26 @@ def test_the_health_regexp_reads_a_real_service_health_body():
         assert re.search(pattern, body("ok", indent, store=True))
         assert not re.search(pattern, body("degraded", indent, store=False, cache=True))
         assert not re.search(pattern, body("starting", indent))
+
+
+@pytest.mark.parametrize("indent", [None, 2])
+def test_the_health_regexp_finds_status_wherever_the_key_sits(indent):
+    """JSON keys have no order, and a ``ServiceHealth`` keeps its service's own fields: objects, or text with braces
+    and quotes, may come before ``status``. Only the top-level ``status`` counts, wherever it is."""
+    blackbox = yaml.safe_load((QUICKSTART / "blackbox.yml").read_text())
+    (pattern,) = blackbox["modules"]["argus_health"]["http"]["fail_if_body_not_matches_regexp"]
+
+    def matches(before: dict, status: str, after: dict | None = None) -> bool:
+        return bool(re.search(pattern, json.dumps({**before, "status": status, **(after or {})}, indent=indent)))
+
+    said_ok = {"status": "ok"}
+    for before in (
+        {"checks": {}},
+        {"checks": {"store": {"ok": True, "latency_ms": 1.5}, "cache": {"ok": True}}, "read_only": False},
+        {"checks": {"dep": {"ok": True, "extra": said_ok}}},
+        {"checks": {"dep": said_ok}, "models": [{"name": "a"}, {"name": "b"}]},
+        {"note": 'a lone { or }, a \\ and "status": "ok"'},
+    ):
+        assert matches(before, "ok"), before
+        assert not matches(before, "degraded"), before
+        assert not matches(before, "degraded", {"last": said_ok, "checks": {"dep": said_ok}}), before
