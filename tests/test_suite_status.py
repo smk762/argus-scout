@@ -175,15 +175,25 @@ def network_imports(source: str) -> set[str]:
     and ``pkg.name``, so ``from argus_cortex import net`` is caught as well as ``import argus_cortex.net``.
 
     An import by name (``importlib.import_module``, ``__import__``) could load anything, so it fails closed: it is
-    reported whatever it names, including aliased imports, references, ``importlib``/``builtins`` imports, and
-    ``getattr``/``__dict__`` access on them. The suite modules need none of those.
+    reported whatever it names, including aliased imports, references, ``importlib``/``builtins`` imports,
+    ``getattr``/``__dict__`` access on them, ``vars`` of those modules (or of ``sys``, or with no argument), any
+    ``globals``/``locals`` call, and ``sys.modules`` or ``__builtins__`` subscripts. The suite modules need none of
+    those.
 
     ``from pkg import *`` brings in whatever ``pkg`` holds, so it counts as every network module under ``pkg``. A
     relative import (``from .x import y``) names only argus_scout's own modules, none of which is a client listed
     here, so it is recorded under its dotted name and matches nothing."""
     names: set[str] = set()
     dynamic: set[str] = set()
-    for node in ast.walk(ast.parse(source)):
+    tree = ast.parse(source)
+    # ``import sys as s`` still reaches sys.modules. Collected first: ast.walk does not promise visit order.
+    sys_names = {"sys"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "sys":
+                    sys_names.add(alias.asname or alias.name)
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 names.add(alias.name)
@@ -196,6 +206,8 @@ def network_imports(source: str) -> set[str]:
                 names |= {m for m in NETWORK_MODULES if m.startswith(module + ".")}
             if module.split(".")[0] in DYNAMIC_MODULES:
                 dynamic.add(f"<{module}>")
+            if module == "sys" and any(a.name in {"modules", "*"} for a in node.names):
+                dynamic.add("<sys.modules>")
             for alias in node.names:
                 if alias.name in DYNAMIC_IMPORTS:
                     dynamic.add(f"<{alias.name}>")
@@ -204,8 +216,30 @@ def network_imports(source: str) -> set[str]:
         elif isinstance(node, ast.Attribute):
             if node.attr in DYNAMIC_IMPORTS:
                 dynamic.add(f"<{node.attr}>")
-            elif node.attr == "__dict__" and isinstance(node.value, ast.Name) and node.value.id in DYNAMIC_MODULES:
+            elif (
+                node.attr == "__dict__"
+                and isinstance(node.value, ast.Name)
+                and (node.value.id in DYNAMIC_MODULES or node.value.id in sys_names)
+            ):
                 dynamic.add(f"<{node.value.id}.__dict__>")
+            elif node.attr == "modules" and isinstance(node.value, ast.Name) and node.value.id in sys_names:
+                dynamic.add("<sys.modules>")
+        elif isinstance(node, ast.Subscript):
+            value = node.value
+            if isinstance(value, ast.Name) and value.id in DYNAMIC_MODULES:
+                dynamic.add(f"<{value.id}[]>")
+            elif (
+                isinstance(value, ast.Attribute)
+                and value.attr == "modules"
+                and isinstance(value.value, ast.Name)
+                and value.value.id in sys_names
+            ):
+                dynamic.add("<sys.modules[]>")
+            elif isinstance(value, ast.Call) and (
+                (isinstance(value.func, ast.Name) and value.func.id in {"globals", "locals"})
+                or (isinstance(value.func, ast.Attribute) and value.func.attr in {"globals", "locals"})
+            ):
+                dynamic.add("<namespace[]>")
         elif isinstance(node, ast.Call):
             func = node.func
             called = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
@@ -221,6 +255,24 @@ def network_imports(source: str) -> set[str]:
                     and node.args[1].value in DYNAMIC_IMPORTS
                 ):
                     dynamic.add(f"<getattr:{node.args[1].value}>")
+                elif (
+                    len(node.args) >= 2
+                    and isinstance(target, ast.Name)
+                    and target.id in sys_names
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value == "modules"
+                ):
+                    dynamic.add("<getattr:sys.modules>")
+            elif called == "vars" and (
+                not node.args
+                or (
+                    isinstance(node.args[0], ast.Name)
+                    and (node.args[0].id in DYNAMIC_MODULES or node.args[0].id in sys_names)
+                )
+            ):
+                dynamic.add("<vars>")
+            elif called in {"globals", "locals"}:
+                dynamic.add(f"<{called}>")
     return dynamic | {
         n
         for n in names
@@ -262,11 +314,49 @@ def test_the_suite_modules_have_no_network_client_of_their_own():
         'getattr(__builtins__, "__import__")("socket")',
         '__builtins__.__dict__["__import__"]("socket")',
         '__import__("urllib.request")',
+        'vars(importlib)["import_module"]("httpx")',
+        'vars(builtins)["__import__"]("socket")',
+        'vars(__builtins__)["__import__"]("socket")',
+        'globals()["__builtins__"]["__import__"]("socket")',
+        'sys.modules["importlib"].__dict__["import_module"]("httpx")',
+        'sys.modules["builtins"].__dict__["__import__"]("socket")',
+        '__builtins__["__import__"]("socket")',
     ],
 )
 def test_the_network_import_check_bites(source):
     assert network_imports(source)
     assert network_imports("from argus_cortex import peers\nfrom urllib.parse import urlsplit\nimport ast") == set()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'locals()["__builtins__"]["__import__"]("socket")',
+        'vars()["__builtins__"]["__import__"]("socket")',
+        'from sys import modules\nmodules["importlib"].__dict__["import_module"]("httpx")',
+        'from sys import modules as m\nm["builtins"].__dict__["__import__"]("socket")',
+        'sys.modules.get("importlib").__dict__["import_module"]("httpx")',
+        'import sys as s\ns.modules["importlib"].__dict__["import_module"]("httpx")',
+        'getattr(sys, "modules")["importlib"].__dict__["import_module"]("httpx")',
+        'getattr(s, "modules")["importlib"].__dict__["import_module"]("httpx")\nimport sys as s',
+        'vars(sys)["modules"]["importlib"].__dict__["import_module"]("httpx")',
+        'sys.__dict__["modules"]["importlib"].__dict__["import_module"]("httpx")',
+        'globals().get("__builtins__")["__import__"]("socket")',
+        '__builtins__.globals()["__import__"]("socket")',
+    ],
+)
+def test_namespace_reflection_cannot_slip_past_the_network_import_check(source):
+    """vars()/globals()/sys.modules are not the only spellings of the same lookup. Each of these still retrieves
+    ``import_module`` or ``__import__`` with no import statement the rest of the check would see."""
+    assert network_imports(source), source
+
+
+def test_an_unrelated_vars_or_sys_import_is_not_a_dynamic_import():
+    assert network_imports("import sys\nimport ast") == set()
+    assert network_imports("import sys as s\nimport ast") == set()
+    assert network_imports("from sys import argv\nimport ast") == set()
+    assert network_imports("modules = {}\nmodules['httpx'] = 1\nimport ast") == set()
+    assert network_imports("class P:\n    x = 1\nvars(P)\nimport ast") == set()
 
 
 def test_a_star_import_counts_as_every_network_module_under_its_package():
