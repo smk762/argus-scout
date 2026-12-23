@@ -79,7 +79,10 @@ modules:
         - '^\s*\{[^{}]*"status"\s*:\s*"ok"'
 ```
 
-The module succeeds only when `/health` answers `200` and its body says `"status": "ok"`. A service on
+The module succeeds only when `/health` answers `200` and its body says `"status": "ok"`. The regexp reads the
+`status` field of argus-cortex's `ServiceHealth` body (`service-health-schema.json` in argus-cortex) and nothing
+else: the `\s*` takes a compact body or an indented one, and where the key sits in the body doesn't matter. A test
+holds the regexp here and the one the quickstart ships to a real `ServiceHealth` body in each state. A service on
 argus-cortex's `ServiceHealth` answers `200` for `ok` and `degraded` and `503` while `starting`, so the two series
 tell the four cases apart:
 
@@ -223,7 +226,9 @@ Services
 - **No services is not an all-clear.** If Prometheus holds no series with an `argus_peer` label, the report says
   so and points here.
 
-The settings (windows, `health_job`) are the first `suite_status` source's.
+The settings (windows, `health_job`) are the first `suite_status` source's. The "Changed version in the last 1h"
+heading is its `deploy_window`, shown above at the default of 3600 seconds: set `deploy_window: 7200` and it reads
+"in the last 2h".
 
 ## What scout does not do
 
