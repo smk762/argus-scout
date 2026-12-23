@@ -100,10 +100,15 @@ _VALIDATED: dict[Any, str] = {
 _PLAIN = {str: "text", int: "integer", float: "number", bool: "boolean", Path: "path", Any: "any"}
 
 
+def _one_line(text: str) -> str:
+    """``text`` with each line break a space: a table row ends at the first one, and the rest would be a stray line."""
+    return " ".join(text.splitlines())
+
+
 def _code(value: Any) -> str:
-    """``value`` as inline code fit for a table cell: ``|`` escaped (a table splits on it even inside code), and a
-    value with a backtick fenced with two and padded, as CommonMark reads it."""
-    text = str(value).replace("|", "\\|")
+    """``value`` as inline code fit for a table cell: ``|`` escaped (a table splits on it even inside code), a line
+    break made a space, and a value with a backtick fenced with two and padded, as CommonMark reads it."""
+    text = _one_line(str(value)).replace("|", "\\|")
     return f"`` {text} ``" if "`" in text else f"`{text}`"
 
 
@@ -202,7 +207,7 @@ def default(field: FieldInfo) -> str:
 
 
 def _cell(text: str) -> str:
-    return text.replace("|", "\\|")
+    return _one_line(text).replace("|", "\\|")
 
 
 # A required field that another key can stand in for: its Default cell says so, since the bare "required" is wrong.
