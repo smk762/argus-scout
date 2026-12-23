@@ -37,6 +37,7 @@ workflow's GitHub Release takes its notes from that section and fails without on
   - A rule being removed stops applying at once, and comes back if the store can't delete it (#118).
 - `json_poll`: a reply nested too deeply to read is reported as a source failure (#132), and a path segment such as
   `--1` or `²` reads as missing instead of raising (#124).
+- Tariff: hours no period covers are reported as one gap when they run across midnight, not two (#101).
 - Scheduler: a job cancelled mid-run is recorded as a failed run and waits for its retry delay (#107).
 - Snapcast: the volume and stream are restored only after the buffered audio has played, also when a play is
   cancelled or fails (#114, #115).
@@ -90,7 +91,7 @@ rule, so run `argus-scout check config scout.yaml` before you restart.
 - Only the configured scheme, host and port skip the public-address check, so a redirect from `http` to `https` on the
   same host and port is checked too (#74).
 - A numeric `json_poll` id no longer matches the same id sent as text. Events with numeric ids get new ids once (#79).
-- Demo: the simulator is published on `127.0.0.1` only and `SIMULATOR_PUBLISH` is gone (#82).
+- **Breaking (demo):** the simulator is published on `127.0.0.1` only and `SIMULATOR_PUBLISH` is gone (#82).
 - Requires argus-cortex 0.20 (#53, #62, #74).
 
 ### Fixed

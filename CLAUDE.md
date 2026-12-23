@@ -64,8 +64,8 @@ Run one test: `uv run --no-sync pytest tests/test_x.py::test_name -q`.
   Agents draft ADRs as `proposed`; a person accepts them.
 - **Versions come from git tags** (`hatch-vcs`): tag `vX.Y.Z` to release, never edit a version by hand.
 - **A user-facing change adds a line to `CHANGELOG.md`** under `[Unreleased]`, in the same PR; mark a breaking one
-  **Breaking**. A release renames that section to `[X.Y.Z] - YYYY-MM-DD` before the tag: it becomes the GitHub
-  Release's notes.
+  **Breaking**. Before the tag, a release moves those notes under `[X.Y.Z] - YYYY-MM-DD`, which
+  becomes the GitHub Release's notes, and leaves `[Unreleased]` empty.
 - A wire schema checked in alongside its types is regenerated and committed with them, never left to drift.
 - **`uv.lock` is committed** (the pinned set the readiness check asks for). Run `uv lock` after changing a
   dependency in `pyproject.toml` and commit the result with it; nothing checks that yet.
