@@ -43,9 +43,11 @@ names its worst item), and it counts as `quiet_exempt` when any item in it is.
 
 ## How a message goes out
 
-- **Once per channel.** Each attempt is recorded in the store's `deliveries` table, which holds at most one
-  successful row per message and channel. Delivering the same report again (a retry, the CLI, a restart) skips
-  the channels that already have it. `--force` sends again.
+- **Once per channel.** Each attempt is recorded in the store's `deliveries` table, whose partial unique index
+  (`deliveries_sent`) allows at most one successful (`ok = 1`) row per message and channel. Delivering the same
+  report again (a retry, the CLI, a restart) skips the channels that already have it. `--force` sends again anyway;
+  when a forced send succeeds, the store records it with `INSERT OR IGNORE`, keeping the existing `ok` row so the
+  one-successful-row invariant still holds (a failed forced send still appends a failure row).
 - **Concurrently and in isolation.** Every channel runs at the same time under its own timeout. A channel that
   fails, hangs or raises is logged, counted (`scout_deliveries{channel,result}` on `/metrics`) and
   recorded as a failure. The other channels are unaffected, and the redelivery sweep (below) tries the failed
