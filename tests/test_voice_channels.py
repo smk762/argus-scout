@@ -989,3 +989,30 @@ async def test_a_cancelled_play_waits_out_the_buffer_before_restoring(tmp_path, 
         await play
     assert rpc.percent == 30  # restored all the same
     assert restored_at and restored_at[0] - cancelled_at >= 0.25
+
+
+async def test_a_failed_writer_waits_out_the_buffer_before_restoring(tmp_path, monkeypatch):
+    """If ``play_into_fifo`` raises partway through (e.g. broken pipe or stall), snapserver may still be playing
+    buffered audio: wait ``restore_delay`` before reverting snapserver settings, just like cancellation does."""
+    rpc, restored_at = StatefulRpc(), []
+    real_call = rpc.call
+
+    async def call(method, params=None):
+        if method == "Client.SetVolume" and params["volume"]["percent"] == 30:
+            restored_at.append(time.monotonic())
+        return await real_call(method, params)
+
+    rpc.call = call
+    failed_at: list[float] = []
+
+    def failing_play(cfg, data, duration, stop=None):
+        failed_at.append(time.monotonic())
+        raise ChannelError("the FIFO's reader went away mid-speech")
+
+    monkeypatch.setattr(snapcast_module, "play_into_fifo", failing_play)
+    channel = SnapcastChannel(snap_cfg(tmp_path / "x.fifo", control="tcp://snap:1705", volume=70, restore_delay=0.3))
+    channel.rpc = rpc
+    with pytest.raises(ChannelError, match="mid-speech"):
+        await channel.play(speech(), message())
+    assert rpc.percent == 30  # restored all the same
+    assert failed_at and restored_at and restored_at[0] - failed_at[0] >= 0.25
