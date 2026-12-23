@@ -203,6 +203,28 @@ def test_demo_runs_no_local_model_or_voice_and_never_shadows_the_key():
     assert "ANTHROPIC_API_KEY" not in shell_function(DEMO / "demo.sh", "ensure_env"), "demo.sh never writes the key"
 
 
+def test_demo_readme_creates_the_env_file_mode_600_before_the_key_is_written():
+    readme = (DEMO / "README.md").read_text()
+    setup = readme.split("## Run it", 1)[1].split("```bash", 1)[1].split("```", 1)[0]
+    key_at = setup.index("ANTHROPIC_API_KEY")
+    before = setup[:key_at]
+    assert "umask 077" in before and "chmod 600 demo/config/.env" in before
+    assert "echo 'ANTHROPIC_API_KEY=...' >> demo/config/.env" in setup
+    # The old order wrote the key first and only then chmodded, so umask 022 left a 644 window.
+    assert setup.index("chmod 600 demo/config/.env") < key_at
+
+
+def test_demo_down_lists_runtime_files_and_keeps_the_env_file():
+    down = shell_function(DEMO / "demo.sh", "cmd_down")
+    assert ".env" not in down
+    readme = (DEMO / "README.md").read_text()
+    assert "demo/config/.voice" in readme
+    assert "demo/config/scout.db*" in readme
+    assert "demo/config/scout-reports.log*" in readme
+    assert "demo/config/house/tariff.yaml" in readme
+    assert "leaves `demo/config/.env`" in readme
+
+
 def test_key_passthrough_check_catches_env_file_and_secrets(tmp_path):
     """The passthrough check must detect ``env_file`` and ``secrets`` even when ``ANTHROPIC_API_KEY`` never appears
     in the service dict."""

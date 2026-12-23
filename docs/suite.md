@@ -26,7 +26,10 @@ Scout reads three things, for every series that carries an `argus_peer` label:
 The `argus_peer` label is what makes a target a suite service. [argus-iris](https://github.com/smk762/argus-iris)
 sets it: its `GET /directory/sd` lists every running container whose compose file labels it `argus.peer`, in
 Prometheus's HTTP service-discovery format, one target per service with the labels `argus_peer`, `argus_service`,
-`node`, `container` and `argus_health_path`. The route needs no token.
+`node`, `container` and `argus_health_path`. The route needs no token: any host that can reach the broker's
+port can list those container names, nodes and health paths. Keep port 8120 reachable only from the Prometheus
+host (a network ACL, or bind iris so only that host can connect). Token-gating `/directory/sd` itself belongs
+in argus-iris; until that exists, the scrape configs cannot supply a bearer token the route would check.
 
 ### Scrape config
 

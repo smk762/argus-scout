@@ -246,7 +246,8 @@ refused too: it runs on every proposal, and can backtrack for exponential time.
 Two guardrails no rule can override, both enforced by tests:
 
 - **Never past `approved`.** An approval is a decision, not an action. Nothing in scout deploys, dispatches or
-  executes a recommendation, and there is no route that marks one deployed. Carrying it out is a person's job.
+  executes a recommendation. After a person carries one out they record it with
+  `POST /api/recommendations/{id}/deployed`; scout itself never sets `deployed`. Carrying it out is a person's job.
 - **Never high-impact or critical.** A proposal whose `impact` reads as high (`high`, `critical`, `major`,
   `significant`, `severe`), or that was raised from a critical signal, is never auto-approved, whatever the rules
   say. It waits for a person. That holds after approval too: when a standing-approved recommendation escalates to
@@ -264,5 +265,6 @@ Rules come from two places, both listed by `GET /api/approvals/rules` with their
 
 People approve and reject through the API (`POST /api/recommendations/{id}/approve` or `/reject`, with `by` and
 an optional `reason`); see [api.md](api.md). The lifecycle is draft, then proposed, then approved, rejected or
-retired, with every transition in the audit trail (`GET /api/recommendations/{id}`). `deployed` exists in the
-model for a person to record later; nothing in scout sets it.
+retired, with every transition in the audit trail (`GET /api/recommendations/{id}`). A person records
+`deployed` through `POST /api/recommendations/{id}/deployed` (see [After deploy](api.md#after-deploy)); scout
+itself never sets it.

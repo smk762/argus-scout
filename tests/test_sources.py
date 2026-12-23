@@ -260,6 +260,26 @@ async def test_poll_result_is_incomplete_when_an_item_was_skipped():
     assert (await poll_once(cfg, fetcher=clean)).complete is True
 
 
+async def test_poll_result_is_incomplete_when_the_item_cap_cuts_the_list():
+    """A response longer than MAX_ITEMS is not the source's whole current state: resolve_missing must not run."""
+    from argus_scout.sources.json_poll import MAX_ITEMS
+
+    cfg = JsonPollSource(kind="json_poll", name="jobs", url="http://backups:8080/status", items="jobs")
+    jobs = [{"summary": f"job {i}", "event_id": f"j{i}"} for i in range(MAX_ITEMS + 1)]
+
+    async def fetcher(url, **kw):
+        return reply({"jobs": jobs})
+
+    result = await poll_once(cfg, fetcher=fetcher)
+    assert len(result) == MAX_ITEMS and result.complete is False
+
+
+def test_sources_doc_says_an_item_capped_poll_resolves_nothing():
+    text = (Path(__file__).resolve().parent.parent / "docs" / "sources.md").read_text()
+    assert "cut at the 500-item cap, is incomplete and resolves nothing" in text
+    assert "a response cut by the item cap is incomplete" in text
+
+
 def test_map_response_single_item_without_fields():
     cfg = JsonPollSource(kind="json_poll", name="backups", url="http://backups:8080/status")
     [event] = map_response(cfg, {"summary": "Last backup 3h ago", "severity": "notice", "extra": 1}).events
