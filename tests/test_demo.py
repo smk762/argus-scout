@@ -272,6 +272,24 @@ def test_demo_api_still_sends_the_token_to_scout(tmp_path):
     assert done.stdout == "{}" and seen == ["Bearer s3cret-token"]
 
 
+@pytest.mark.parametrize(
+    ("kind", "no_llm"),
+    [("evening", ""), ("status", "1"), ('x", "deliver": false, "y": "', ""), ("back\\slash 'quote' $HOME", "")],
+    ids=["default", "no-llm", "closes-the-string", "backslash-and-quotes"],
+)
+def test_demo_report_sends_report_kind_as_one_json_string(tmp_path, kind, no_llm):
+    """REPORT_KIND is the caller's text. Spliced into the body, a quote in it ended the string and the rest became
+    keys of its own (``deliver`` among them), or the body was not JSON at all."""
+    report = shell_function(DEMO / "demo.sh", "report")
+    script = (
+        f'set -euo pipefail\nnote() {{ :; }}\napi() {{ printf "%s" "$3" >"{tmp_path}/body"; echo "{{}}"; }}\n'
+        f"report() {{\n{report}}}\nreport\n"
+    )
+    env = {**os.environ, "REPORT_KIND": kind, "NO_LLM": no_llm}
+    subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True)
+    assert json.loads((tmp_path / "body").read_text()) == {"kind": kind, "deliver": True, "no_llm": bool(no_llm)}
+
+
 def test_grafana_takes_no_login_so_its_default_admin_opens_nothing():
     env = compose_file("compose.demo.yaml")["services"]["grafana"]["environment"]
     assert env["GF_AUTH_ANONYMOUS_ORG_ROLE"] == "Viewer"
