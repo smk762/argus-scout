@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+Note that during initial 0.1.x development on launch day (2026-11-21), breaking changes were shipped in patch releases
+0.1.2 and 0.1.3 (under SemVer §4 for 0.y.z) before breaking changes were strictly reserved for minor versions.
 
 Before tagging `vX.Y.Z`, move the Unreleased notes under `## [X.Y.Z] - YYYY-MM-DD`: the release
 workflow's GitHub Release takes its notes from that section and fails without one.
@@ -168,14 +170,16 @@ rule, so run `argus-scout check config scout.yaml` before you restart.
 
 ## [0.1.3] - 2026-11-21
 
+Shipped as a patch release during initial 0.1.x development on launch day; includes a breaking change to tariff rate formats before breaking changes were strictly reserved for minor releases (SemVer §4).
+
 ### Added
 - A refused model answer is kept in the report's `meta` as `rejected_text`, with the reason in `rejected_check`. The
   text is never delivered (#28).
 - Signal templates can use `{peak}`, the worst reading so far (#28).
 
 ### Changed
-- Tariff rates are shown as people quote them, such as `23.7 c/kWh`. `{rate}` and `{cheaper_rate}` now include the
-  unit, so remove "per kWh" after them in your own rules (#28).
+- **Breaking:** tariff rates are shown as people quote them, such as `23.7 c/kWh`. `{rate}` and `{cheaper_rate}` now
+  include the unit, so remove "per kWh" after them in your own rules (#28).
 - A recommendation held at a higher severity shows the current reading, its peak and the threshold that set the
   severity (#28).
 
@@ -185,6 +189,8 @@ rule, so run `argus-scout check config scout.yaml` before you restart.
 - Long text is cut at a sentence or word instead of mid-word (#28).
 
 ## [0.1.2] - 2026-11-21
+
+Shipped as a patch release during initial 0.1.x development on launch day; includes a breaking change to `services.llm.max_tokens` before breaking changes were strictly reserved for minor releases (SemVer §4).
 
 ### Added
 - `services.llm.think` (off by default) for Ollama, and `services.llm.extra_body` for OpenAI-compatible servers, to
