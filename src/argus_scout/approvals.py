@@ -23,6 +23,7 @@ Guardrails, which no rule can override:
 from __future__ import annotations
 
 import atexit
+import contextlib
 import math
 import os
 import pickle
@@ -455,16 +456,12 @@ class _PatternWorker:
             return
         for stream in (proc.stdin, proc.stdout):
             if stream is not None:
-                try:
+                with contextlib.suppress(OSError):
                     stream.close()
-                except OSError:
-                    pass
         if proc.poll() is None:
             proc.kill()
-            try:
+            with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=1)
-            except subprocess.TimeoutExpired:
-                pass
 
     def _drop_inherited(self) -> None:
         """After a fork the pipe belongs to the parent. Close our copies; do not kill their worker."""
@@ -474,10 +471,8 @@ class _PatternWorker:
             return
         for stream in (proc.stdin, proc.stdout):
             if stream is not None:
-                try:
+                with contextlib.suppress(OSError):
                     stream.close()
-                except OSError:
-                    pass
 
     def _start(self) -> subprocess.Popen[bytes]:
         if os.getpid() != self._pid:
