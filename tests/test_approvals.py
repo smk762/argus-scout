@@ -220,6 +220,17 @@ def test_a_stored_rule_is_held_to_the_file_rules_checks(change, error):
         StandingRule.from_record({**STORED, **change})
 
 
+def test_a_stored_until_rule_with_no_expiry_is_refused_as_the_file_refuses_it():
+    """It would load and then never match, with nothing said: the store skips and logs a row from_record refuses."""
+    from argus_scout.approvals import StandingRule
+
+    for change in ({"scope": "until"}, {"scope": "until", "expires_at": None}, {"scope": "until", "expires_at": ""}):
+        with pytest.raises(ValueError, match="needs expires_at"):
+            StandingRule.from_record({**STORED, **change})
+    kept = StandingRule.from_record({**STORED, "scope": "until", "expires_at": "2030-01-01T00:00:00+00:00"})
+    assert kept.scope == "until" and kept.expires_at is not None
+
+
 def test_a_stored_rule_scout_wrote_reads_back():
     from argus_scout.approvals import StandingRule
 
@@ -267,6 +278,24 @@ def test_file_reloads_on_change(standing, write_file):
     assert [r.rule_id for r in approvals.rules()] == ["evening-shift"]
     write_file("approvals.yaml", "rules: []\n")
     assert approvals.rules() == []
+
+
+def test_a_rule_file_that_could_not_be_read_is_read_again_without_being_touched(standing, monkeypatch):
+    """A read that fails once (the file is mid-replace, the disk hiccups) must not pin the suite to no file rules
+    until someone touches the file: the unchanged file is read again on the next call."""
+    from argus_scout import approvals as approvals_module
+
+    real, failures = approvals_module.load_rules, [OSError("Input/output error")]
+
+    def load_rules(path):
+        if failures:
+            raise failures.pop()
+        return real(path)
+
+    monkeypatch.setattr(approvals_module, "load_rules", load_rules)
+    approvals = standing()
+    assert approvals.rules() == []  # the failed read: fail closed
+    assert [r.rule_id for r in approvals.rules()] == ["evening-shift"]  # same file, same mtime
 
 
 def test_runtime_rule_matches_same_title_only():
@@ -354,6 +383,18 @@ def test_normalise_title_keeps_non_ascii_letters_apart():
     assert normalise_title("シフト off-peak") != normalise_title("off-peak")
     assert normalise_title("シフト") == "シフト"
     assert normalise_title("!!!") == ""
+
+
+def test_normalise_title_keeps_a_vowel_sign_with_its_letter(standing):
+    """Devanagari and Thai write vowels as combining marks NFKC cannot fold into the consonant: dropping them made
+    two different titles one key, so a ``title_exact`` rule for one approved the other."""
+    assert normalise_title("कि बंद") != normalise_title("का बंद")
+    assert normalise_title("किताब!") == "किताब"  # one word, not split at each sign
+    assert normalise_title("ปิด") != normalise_title("ปด")
+    assert normalise_title("Cafe\u0301 alert") == normalise_title("Café alert") == "café alert"
+    approvals = standing("rules:\n  - id: exact\n    analyzer: power\n    title_exact: कि बंद\n")
+    assert approvals.find_match(rec("कि बंद")) is not None
+    assert approvals.find_match(rec("का बंद")) is None
 
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "argus_scout"
