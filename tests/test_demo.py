@@ -143,22 +143,84 @@ def test_the_gitignore_check_reads_patterns_not_tokens(text, ignored):
     assert gitignore_matches(text, ".env") is ignored
 
 
+def _env_file_paths(value: object) -> list[str]:
+    """Extract file paths from a compose ``env_file`` setting (string, list of strings, or list of mappings)."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        paths: list[str] = []
+        for item in value:
+            if isinstance(item, str):
+                paths.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("path"), str):
+                paths.append(item["path"])
+        return paths
+    return []
+
+
+def key_passthrough_violations(
+    compose: dict, raw_text: str, base_dir: Path, key: str = "ANTHROPIC_API_KEY"
+) -> list[str]:
+    """Ways a compose file could pass ``key`` into a container: explicit references in ``environment``/``command``/
+    ``entrypoint``/anchors, ``$KEY`` interpolation, ``env_file`` pointing at a ``.env`` or a file mentioning ``key``,
+    or service/top-level ``secrets``."""
+    violations: list[str] = []
+    if re.search(rf"\$\{{?{re.escape(key)}", raw_text):
+        violations.append(f"raw text interpolates {key}")
+    if compose.get("secrets"):
+        violations.append(f"top-level secrets: {sorted(compose['secrets'])}")
+    for name, service in (compose.get("services") or {}).items():
+        if not isinstance(service, dict):
+            continue
+        if key in str(service):
+            violations.append(f"{name}: references {key}")
+        if service.get("secrets"):
+            violations.append(f"{name}: uses secrets")
+        for rel in _env_file_paths(service.get("env_file")):
+            resolved = (base_dir / rel).resolve()
+            if resolved.name == ".env" or resolved.name.endswith(".env"):
+                violations.append(f"{name}: env_file {rel!r} reads a .env file")
+            elif resolved.is_file() and key in resolved.read_text(errors="ignore"):
+                violations.append(f"{name}: env_file {rel!r} contains {key}")
+    return violations
+
+
 def test_demo_runs_no_local_model_or_voice_and_never_shadows_the_key():
     """Claude over the API, echo and mask by URL: the overlays start no model or speech container. The API key lives
     in the gitignored .env beside the config; compose must not pass it through, because an unset shell variable
     becomes an empty one, which shadows the file (a .env never overrides the environment)."""
-    demo, voice = compose_file("compose.demo.yaml")["services"], compose_file("compose.voice.yaml")["services"]
+    demo_doc, voice_doc = compose_file("compose.demo.yaml"), compose_file("compose.voice.yaml")
+    demo, voice = demo_doc["services"], voice_doc["services"]
     assert demo["ollama"]["profiles"] == ["ollama"] and demo["ollama-pull"]["profiles"] == ["ollama"]
     assert set(voice) == {"scout", "first-brief"}, "voice uses the operator's echo and mask by URL"
     # The whole service, not only ``environment``: ``env_file``, ``secrets``, ``command``, ``entrypoint`` or an
     # anchor merged in could carry it too. Every service, and no ``$ANTHROPIC_API_KEY`` interpolation anywhere.
-    for file, services in (("compose.demo.yaml", demo), ("compose.voice.yaml", voice)):
-        for name, service in services.items():
-            assert "ANTHROPIC_API_KEY" not in str(service), f"{file}: {name} passes ANTHROPIC_API_KEY through"
-        assert not re.search(r"\$\{?ANTHROPIC_API_KEY", (QUICKSTART / file).read_text()), file
+    for file, doc in (("compose.demo.yaml", demo_doc), ("compose.voice.yaml", voice_doc)):
+        violations = key_passthrough_violations(doc, (QUICKSTART / file).read_text(), QUICKSTART)
+        assert violations == [], f"{file}: {violations}"
     assert gitignored(CONFIG, ".env"), "the demo's .env (the API key, the token) must be gitignored"
     assert "ollama" not in demo["scout"]["depends_on"]
     assert "ANTHROPIC_API_KEY" not in shell_function(DEMO / "demo.sh", "ensure_env"), "demo.sh never writes the key"
+
+
+def test_key_passthrough_check_catches_env_file_and_secrets(tmp_path):
+    """The passthrough check must detect ``env_file`` and ``secrets`` even when ``ANTHROPIC_API_KEY`` never appears
+    in the service dict."""
+    custom_env = tmp_path / "custom.vars"
+    custom_env.write_text("ANTHROPIC_API_KEY=sk-test\n")
+    assert key_passthrough_violations({"services": {"scout": {"env_file": "./demo/config/.env"}}}, "", tmp_path)
+    assert key_passthrough_violations(
+        {"services": {"scout": {"env_file": [{"path": "custom.vars", "required": False}]}}}, "", tmp_path
+    )
+    assert key_passthrough_violations({"services": {"scout": {"secrets": ["api_key"]}}}, "", tmp_path)
+    assert key_passthrough_violations(
+        {"secrets": {"api_key": {"file": "./demo/config/.env"}}, "services": {}}, "", tmp_path
+    )
+    assert key_passthrough_violations({"services": {"scout": {"environment": ["ANTHROPIC_API_KEY"]}}}, "", tmp_path)
+    assert key_passthrough_violations(
+        {"services": {"scout": {"command": ["sh", "-c", "echo ANTHROPIC_API_KEY"]}}}, "", tmp_path
+    )
+    assert key_passthrough_violations({"services": {"scout": {"image": "argus-scout"}}}, "", tmp_path) == []
 
 
 def shell_function(path: Path, name: str) -> str:
