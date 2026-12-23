@@ -22,11 +22,17 @@ Guardrails, which no rule can override:
 
 from __future__ import annotations
 
+import atexit
 import math
+import os
+import pickle
 import re
 import re._constants as _sre  # re's own parser and opcodes, to vet a rule's regex (see check_pattern)
+import select
+import subprocess
 import sys
 import threading
+import time
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -368,11 +374,12 @@ def _nested_repeat(items: Any, outer: float = 1) -> bool:
 def check_pattern(pattern: str) -> str:
     """``pattern`` if it is a regex a rule may use, else :class:`ValueError`.
 
-    A rule's pattern runs against every proposal, in the analysis cycle, and Python's ``re`` has no timeout, so one
-    that backtracks catastrophically would stall scout. A variable repeat inside an unbounded repeat, or inside
-    repeats bounded above :data:`_MAX_OUTER_REPEATS` (``(a+)+``, ``(\\w+\\s?)*``, ``(.*,)*``, ``(a+){1,30}``), or an
-    alternation with overlapping branch prefixes under such a repeat (``(a|aa)*``, ``(a|a)+``), is refused. Patterns
-    are capped in length where they come in over HTTP.
+    A rule's pattern runs against every proposal, in the analysis cycle. A variable repeat inside an unbounded
+    repeat, or inside repeats bounded above :data:`_MAX_OUTER_REPEATS` (``(a+)+``, ``(\\w+\\s?)*``, ``(.*,)*``,
+    ``(a+){1,30}``), or an alternation with overlapping branch prefixes under such a repeat (``(a|aa)*``, ``(a|a)+``),
+    is refused. That is a shape heuristic, not a proof the pattern cannot backtrack for a long time: overlapping
+    quantified groups and other forms still pass. Matching itself is capped by :func:`pattern_search`. Patterns are
+    capped in length where they come in over HTTP.
 
     A pattern ``re`` can parse but not compile (a look-behind of variable width), or refuses with something other
     than ``re.error`` (a repeat count or a nesting depth beyond its limits), is a :class:`ValueError` too: a rule
@@ -393,6 +400,186 @@ def check_pattern(pattern: str) -> str:
     except (re.error, OverflowError, RecursionError) as exc:
         raise ValueError(f"not a valid regular expression: {exc}") from None
     return pattern
+
+
+# Seconds one standing-rule search may take. Python's ``re`` has no match timeout, so the search runs in a worker
+# that is killed at this budget. A search that overruns does not match: the shape check above is not a complete
+# ReDoS proof, and this is the limit on runtime cost that keeps one pattern from stalling the analysis cycle.
+MATCH_BUDGET_S = 0.5
+_REPLY_MAX = 1_000_000
+
+# Framed pickles, not a shell: the pattern and the text are data. ``re`` itself has no step limit to hand it.
+_WORKER_SCRIPT = """
+import pickle, re, sys
+
+def read_exact(stream, n):
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = stream.read(n - len(buf))
+        if not chunk:
+            return None
+        buf += chunk
+    return bytes(buf)
+
+stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
+while True:
+    header = read_exact(stdin, 4)
+    if not header:
+        break
+    blob = read_exact(stdin, int.from_bytes(header, "big"))
+    if blob is None:
+        break
+    pattern, text, flags = pickle.loads(blob)
+    try:
+        found = re.search(pattern, text, flags) is not None
+        reply = (True, found)
+    except (re.error, OverflowError, RecursionError) as exc:
+        reply = (False, type(exc).__name__, str(exc))
+    out = pickle.dumps(reply, protocol=pickle.HIGHEST_PROTOCOL)
+    stdout.write(len(out).to_bytes(4, "big") + out)
+    stdout.flush()
+"""
+
+
+class _PatternWorker:
+    """One ``re.search`` worker. Killed and replaced when a search overruns :data:`MATCH_BUDGET_S`."""
+
+    def __init__(self) -> None:
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._pid = 0
+        self._poisoned: set[tuple[str, int]] = set()
+
+    def close(self) -> None:
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        for stream in (proc.stdin, proc.stdout):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        if proc.poll() is None:
+            proc.kill()
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+
+    def _drop_inherited(self) -> None:
+        """After a fork the pipe belongs to the parent. Close our copies; do not kill their worker."""
+        proc, self._proc = self._proc, None
+        self._pid = os.getpid()
+        if proc is None:
+            return
+        for stream in (proc.stdin, proc.stdout):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+    def _start(self) -> subprocess.Popen[bytes]:
+        if os.getpid() != self._pid:
+            self._drop_inherited()
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        self.close()
+        self._proc = subprocess.Popen(
+            [sys.executable, "-u", "-c", _WORKER_SCRIPT],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            bufsize=0,
+        )
+        self._pid = os.getpid()
+        return self._proc
+
+    def _read_exact(self, stream: object, n: int, deadline: float) -> bytes | None:
+        buf = bytearray()
+        while len(buf) < n:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            ready, _, _ = select.select([stream], [], [], remaining)  # type: ignore[arg-type]
+            if not ready:
+                return None
+            chunk = stream.read(n - len(buf))  # type: ignore[attr-defined]
+            if not chunk:
+                return None
+            buf += chunk
+        return bytes(buf)
+
+    def _write_all(self, stream: object, data: bytes, deadline: float) -> bool:
+        view = memoryview(data)
+        while view:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            _, ready, _ = select.select([], [stream], [], remaining)  # type: ignore[arg-type]
+            if not ready:
+                return False
+            written = stream.write(view[:4096])  # type: ignore[attr-defined]
+            if not written:
+                return False
+            view = view[written:]
+        return True
+
+    def _overrun(self, pattern: str, flags: int) -> bool:
+        self._poisoned.add((pattern, flags))
+        self.close()
+        log.warning("standing_approval.pattern_budget", pattern=pattern[:80], budget_s=MATCH_BUDGET_S)
+        return False
+
+    def search(self, pattern: str, text: str, flags: int) -> bool:
+        flags = int(flags)
+        if (pattern, flags) in self._poisoned:
+            return False
+        proc = self._start()
+        if proc.stdin is None or proc.stdout is None:
+            raise RuntimeError("pattern search worker has no pipes")
+        blob = pickle.dumps((pattern, text, flags), protocol=pickle.HIGHEST_PROTOCOL)
+        deadline = time.monotonic() + MATCH_BUDGET_S
+        if not self._write_all(proc.stdin, len(blob).to_bytes(4, "big") + blob, deadline):
+            return self._overrun(pattern, flags)
+        try:
+            proc.stdin.flush()
+        except OSError:
+            return self._overrun(pattern, flags)
+        header = self._read_exact(proc.stdout, 4, deadline)
+        if header is None:
+            return self._overrun(pattern, flags)
+        size = int.from_bytes(header, "big")
+        if size > _REPLY_MAX:
+            return self._overrun(pattern, flags)
+        payload = self._read_exact(proc.stdout, size, deadline)
+        if payload is None:
+            return self._overrun(pattern, flags)
+        reply = pickle.loads(payload)
+        if reply[0]:
+            return bool(reply[1])
+        kind, message = reply[1], reply[2]
+        if kind == "error":
+            raise re.error(message)
+        if kind == "OverflowError":
+            raise OverflowError(message)
+        raise RecursionError(message)
+
+
+_worker = _PatternWorker()
+atexit.register(_worker.close)
+_worker_lock = threading.Lock()
+
+
+def pattern_search(pattern: str, text: str, flags: int = 0) -> bool:
+    """Whether ``pattern`` occurs in ``text`` within :data:`MATCH_BUDGET_S`.
+
+    A search that overruns the budget is abandoned and counts as no match, and that pattern is not tried again:
+    a standing rule runs on every proposal, and a pattern :func:`check_pattern` allowed can still backtrack for
+    longer than the cycle can spare. The budget limits runtime cost. It is not a proof the pattern is safe.
+    """
+    with _worker_lock:
+        return _worker.search(pattern, text, flags)
 
 
 def _level(value: Any, default: str, allowed: tuple[str, ...]) -> str:
@@ -428,9 +615,9 @@ class StandingRule:
             return False
         if self.title_exact and normalise_title(rec.title) != normalise_title(self.title_exact):
             return False
-        if self.title_pattern and not re.search(self.title_pattern, rec.title, re.IGNORECASE):
+        if self.title_pattern and not pattern_search(self.title_pattern, rec.title, re.IGNORECASE):
             return False
-        if self.action_pattern and not re.search(self.action_pattern, rec.action, re.IGNORECASE):
+        if self.action_pattern and not pattern_search(self.action_pattern, rec.action, re.IGNORECASE):
             return False
         if _LEVELS[impact_level(rec)] > _LEVELS.get(self.max_impact, 0):
             return False
