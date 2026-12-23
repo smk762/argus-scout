@@ -304,6 +304,82 @@ def test_the_simulator_sees_only_its_tariff_directory_and_runs_unprivileged(tmp_
     assert target.stat().st_mode & 0o7777 == 0o1777
 
 
+def _demo_api_script(tmp_path: Path, curl: str) -> str:
+    """demo.sh's own ``token`` and ``api``, with ``curl`` defined as given and a token in a scratch .env."""
+    text = (DEMO / "demo.sh").read_text()
+    token = re.search(r"^token\(\) \{.*\}$", text, re.M)
+    assert token, "no token() in demo.sh"
+    (tmp_path / ".env").write_text("ANTHROPIC_API_KEY=unused\nSCOUT_API_TOKEN=s3cret-token\n")
+    api = re.search(r"^api\(\) \{.*?^\}\n", text, re.S | re.M)  # its opening line carries a usage comment
+    assert api, "no api() in demo.sh"
+    return f'set -euo pipefail\nENV_FILE="{tmp_path}/.env"\n{token.group(0)}\n{api.group(0)}{curl}\n'
+
+
+def test_demo_api_keeps_the_token_out_of_curls_arguments(tmp_path):
+    """Another local user can read a process's arguments (``ps``, ``/proc/<pid>/cmdline``), and the token approves
+    recommendations: it goes to curl on stdin."""
+    curl = f'curl() {{ printf "%s\\n" "$@" >"{tmp_path}/argv"; cat >"{tmp_path}/stdin"; }}'
+    script = (
+        _demo_api_script(tmp_path, curl) + 'SCOUT=http://scout.test\napi POST /api/reports \'{"kind": "status"}\'\n'
+    )
+    subprocess.run(["bash", "-c", script], check=True)
+    argv = (tmp_path / "argv").read_text().splitlines()
+    assert not any("s3cret-token" in arg or "Bearer" in arg for arg in argv), argv
+    assert argv[argv.index("-H") + 1] == "@-", "curl reads the header from stdin"
+    assert (tmp_path / "stdin").read_text() == "Authorization: Bearer s3cret-token\n"
+    assert (
+        "http://scout.test/api/reports" in argv and '{"kind": "status"}' in argv
+    )  # the request is otherwise as before
+
+
+@pytest.mark.skipif(shutil.which("curl") is None, reason="needs curl")
+def test_demo_api_still_sends_the_token_to_scout(tmp_path):
+    """The header read from stdin is the one a real curl sends."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    seen: list[str | None] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        script = _demo_api_script(tmp_path, "") + f"SCOUT=http://127.0.0.1:{server.server_port}\napi GET /api/x\n"
+        done = subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert done.stdout == "{}" and seen == ["Bearer s3cret-token"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "no_llm"),
+    [("evening", ""), ("status", "1"), ('x", "deliver": false, "y": "', ""), ("back\\slash 'quote' $HOME", "")],
+    ids=["default", "no-llm", "closes-the-string", "backslash-and-quotes"],
+)
+def test_demo_report_sends_report_kind_as_one_json_string(tmp_path, kind, no_llm):
+    """REPORT_KIND is the caller's text. Spliced into the body, a quote in it ended the string and the rest became
+    keys of its own (``deliver`` among them), or the body was not JSON at all."""
+    report = shell_function(DEMO / "demo.sh", "report")
+    script = (
+        f'set -euo pipefail\nnote() {{ :; }}\napi() {{ printf "%s" "$3" >"{tmp_path}/body"; echo "{{}}"; }}\n'
+        f"report() {{\n{report}}}\nreport\n"
+    )
+    env = {**os.environ, "REPORT_KIND": kind, "NO_LLM": no_llm}
+    subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True)
+    assert json.loads((tmp_path / "body").read_text()) == {"kind": kind, "deliver": True, "no_llm": bool(no_llm)}
+
+
 def test_grafana_takes_no_login_so_its_default_admin_opens_nothing():
     env = compose_file("compose.demo.yaml")["services"]["grafana"]["environment"]
     # Anonymous access is off unless enabled, and the Viewer role below means nothing without it. Compared as

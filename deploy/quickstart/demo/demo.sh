@@ -38,9 +38,10 @@ note() { printf '   %s\n' "$*"; }
 token() { sed -n 's/^SCOUT_API_TOKEN=//p' "$ENV_FILE"; }
 
 api() { # api METHOD PATH [JSON]
-  local args=(-fsS -X "$1" "$SCOUT$2" -H "Authorization: Bearer $(token)")
+  # The token reaches curl on stdin (-H @-), never in its arguments: those any local user can read from ps.
+  local args=(-fsS -X "$1" "$SCOUT$2" -H @-)
   [[ $# -ge 3 ]] && args+=(-H 'Content-Type: application/json' --data "$3")
-  curl "${args[@]}"
+  curl "${args[@]}" <<<"Authorization: Bearer $(token)"
 }
 
 # Recommendations matching an analyzer (and optionally status/severity), as "id revision status severity title".
@@ -76,9 +77,10 @@ scenario() {
 
 report() {
   note "asking scout for a report (the model if it can, the template if it can't) ..."
-  local no_llm=false
-  [[ -n "${NO_LLM:-}" ]] && no_llm=true
-  api POST /api/reports "{\"kind\": \"$REPORT_KIND\", \"deliver\": true, \"no_llm\": $no_llm}" | python3 -c '
+  local body # built by json.dumps: REPORT_KIND is the caller's text, and spliced in it could close the string
+  body="$(python3 -c 'import json, sys
+print(json.dumps({"kind": sys.argv[1], "deliver": True, "no_llm": bool(sys.argv[2])}))' "$REPORT_KIND" "${NO_LLM:-}")"
+  api POST /api/reports "$body" | python3 -c '
 import json, sys
 r = json.load(sys.stdin)
 report = r.get("report", r)
