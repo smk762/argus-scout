@@ -167,6 +167,7 @@ NETWORK_MODULES = ("argus_cortex.net", "urllib.request", "http.client")
 
 
 DYNAMIC_IMPORTS = {"import_module", "__import__"}
+DYNAMIC_MODULES = {"importlib", "builtins", "__builtins__"}
 
 
 def network_imports(source: str) -> set[str]:
@@ -174,20 +175,46 @@ def network_imports(source: str) -> set[str]:
     and ``pkg.name``, so ``from argus_cortex import net`` is caught as well as ``import argus_cortex.net``.
 
     An import by name (``importlib.import_module``, ``__import__``) could load anything, so it fails closed: it is
-    reported as ``<import_module>`` or ``<__import__>`` whatever it names. The suite modules need neither."""
+    reported whatever it names, including aliased imports, references, ``importlib``/``builtins`` imports, and
+    ``getattr``/``__dict__`` access on them. The suite modules need none of those."""
     names: set[str] = set()
     dynamic: set[str] = set()
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
-            names |= {a.name for a in node.names}
+            for alias in node.names:
+                names.add(alias.name)
+                if alias.name.split(".")[0] in DYNAMIC_MODULES:
+                    dynamic.add(f"<{alias.name}>")
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
             names |= {module} | {f"{module}.{a.name}" for a in node.names}
+            if module.split(".")[0] in DYNAMIC_MODULES:
+                dynamic.add(f"<{module}>")
+            for alias in node.names:
+                if alias.name in DYNAMIC_IMPORTS:
+                    dynamic.add(f"<{alias.name}>")
+        elif isinstance(node, ast.Name) and node.id in DYNAMIC_IMPORTS:
+            dynamic.add(f"<{node.id}>")
+        elif isinstance(node, ast.Attribute):
+            if node.attr in DYNAMIC_IMPORTS:
+                dynamic.add(f"<{node.attr}>")
+            elif node.attr == "__dict__" and isinstance(node.value, ast.Name) and node.value.id in DYNAMIC_MODULES:
+                dynamic.add(f"<{node.value.id}.__dict__>")
         elif isinstance(node, ast.Call):
             func = node.func
             called = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
             if called in DYNAMIC_IMPORTS:
                 dynamic.add(f"<{called}>")
+            elif called == "getattr" and node.args:
+                target = node.args[0]
+                if isinstance(target, ast.Name) and target.id in DYNAMIC_MODULES:
+                    dynamic.add(f"<getattr:{target.id}>")
+                elif (
+                    len(node.args) >= 2
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value in DYNAMIC_IMPORTS
+                ):
+                    dynamic.add(f"<getattr:{node.args[1].value}>")
     return dynamic | {
         n
         for n in names
@@ -222,6 +249,12 @@ def test_the_suite_modules_have_no_network_client_of_their_own():
         "import socket",
         'importlib.import_module("requests")',
         "from importlib import import_module\nimport_module(name)",
+        "from importlib import import_module as im\nim('httpx')",
+        "from builtins import __import__ as imp\nimp('httpx')",
+        'import importlib\ngetattr(importlib, "import_module")("httpx")',
+        'import importlib\nimportlib.__dict__["import_module"]("httpx")',
+        'getattr(__builtins__, "__import__")("socket")',
+        '__builtins__.__dict__["__import__"]("socket")',
         '__import__("urllib.request")',
     ],
 )
