@@ -54,9 +54,14 @@ def normalise_title(title: str) -> str:
 
     ASCII-only stripping made ``Über alert`` and ``ber alert`` the same key, and turned
     CJK/Cyrillic titles into ``\"\"``. An all-punctuation title still normalises to ``\"\"``.
+
+    Combining marks (category M) are kept with their letter: NFKC has no single character for a Devanagari or Thai
+    vowel sign, and dropping it made ``कि`` and ``का`` the same key.
     """
     text = unicodedata.normalize("NFKC", title).casefold()
-    return " ".join("".join(ch if ch.isalnum() else " " for ch in text).split())
+    return " ".join(
+        "".join(ch if ch.isalnum() or unicodedata.category(ch).startswith("M") else " " for ch in text).split()
+    )
 
 
 _HIGH_IMPACT = r"high|critical|major|significant|severe"
@@ -483,7 +488,8 @@ class StandingRule:
 
         Held to :meth:`from_dict`'s checks, since a stored row is no more trusted than the file: a pattern
         :func:`check_pattern` refuses, or a rule with no selector (``to_dict`` always writes ``analyzer``, so a row
-        without one was not written by scout), raises :class:`ValueError` rather than matching everything."""
+        without one was not written by scout), raises :class:`ValueError` rather than matching everything. So does
+        an ``until`` rule with no expiry, which would otherwise load and never match."""
         for key in ("title_pattern", "action_pattern"):
             if raw.get(key):
                 check_pattern(str(raw[key]))
@@ -493,7 +499,7 @@ class StandingRule:
         if scope not in ("analyzer", "until"):
             raise ValueError(f"scope must be analyzer or until, got {scope!r}")
         origin = raw.get("origin")
-        return cls(
+        rule = cls(
             rule_id=str(raw["rule_id"]),
             scope=scope,
             analyzer=str(raw.get("analyzer") or "*"),
@@ -508,6 +514,9 @@ class StandingRule:
             created_at=parse_dt(raw.get("created_at")) or datetime.now(UTC),
             created_by=str(raw.get("created_by") or ""),
         )
+        if rule.scope == "until" and rule.expires_at is None:
+            raise ValueError("scope 'until' needs expires_at")
+        return rule
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -564,6 +573,7 @@ class StandingApprovals:
         self.path = str(path) if path else ""
         self._file_rules: dict[str, StandingRule] = {}
         self._file_mtime: float | None = None
+        self._file_read_error: str | None = None
         self._api_rules: dict[str, StandingRule] = {}
         self.match_counts: dict[str, int] = {}
         self.store = store
@@ -582,12 +592,19 @@ class StandingApprovals:
             return
         if mtime == self._file_mtime:
             return
-        self._file_mtime = mtime
         try:
             rules, errors = load_rules(self.path)
-        except Exception as exc:  # noqa: BLE001 — keep running with no file rules
+        except OSError as exc:
+            # The file is there but could not be read. That can pass without the file changing, so its mtime is
+            # not recorded and the next call reads it again. No file rules until then; warned once per error.
+            if str(exc) != self._file_read_error:
+                log.warning("standing_approval.load_failed", path=self.path, error=str(exc))
+            self._file_rules, self._file_mtime, self._file_read_error = {}, None, str(exc)
+            return
+        except Exception as exc:  # noqa: BLE001 — keep running with no file rules, until the file changes
             log.warning("standing_approval.load_failed", path=self.path, error=str(exc))
             rules, errors = [], []
+        self._file_mtime, self._file_read_error = mtime, None
         for error in errors:
             log.warning("standing_approval.bad_rule", path=self.path, error=error)
         self._file_rules = {r.rule_id: r for r in rules}
