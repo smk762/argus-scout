@@ -146,8 +146,9 @@ mapping text onto it refuses the item):
   `id`.
 
 **Cleared conditions.** With `resolve_missing: true` (the default), each successful poll is taken as the source's
-whole current state: its open events that the response no longer lists are resolved. A failed poll, or one where
-any item was skipped as malformed, resolves nothing. Turn it off for an endpoint that reports only changes.
+whole current state: its open events that the response no longer lists are resolved. A failed poll, one where
+any item was skipped as malformed, or one cut at the 500-item cap, is incomplete and resolves nothing. Turn it
+off for an endpoint that reports only changes.
 
 **Auth and limits.** `auth_env` names the variable whose value goes in `auth_header` (default `Authorization`),
 so `SCOUT_BACKUPS_AUTH=Bearer <TOKEN>` in `.env`. If the variable is unset the poll fails rather than going out
@@ -155,7 +156,8 @@ without credentials. Only the configured scheme, host and port skip the public-a
 is checked again: to the same scheme, host and port it is allowed, and to anything else (another host, or another port
 or scheme on the same host, such as `http://` to `https://`) it must pass the public-address rule, so a redirect may
 reach a public address but never another private or LAN address. A hop that changes the scheme, host or port drops the auth header. Responses are capped at 4 MiB and 500
-items, and a poll gives up after 30 seconds.
+items: a response cut by the item cap is incomplete, so `resolve_missing` does nothing for that poll. A poll
+gives up after 30 seconds.
 
 **Try it** without writing anything, then for real:
 

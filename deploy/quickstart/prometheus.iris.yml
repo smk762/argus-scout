@@ -8,7 +8,8 @@
 # argus_health_path. Prometheus scrapes and probes them; scout only asks Prometheus (the suite_status
 # source in config/scout.yaml) and never connects to a service itself.
 #
-# Replace `iris:8120` below (twice) with your argus-iris broker's host and port. The route needs no token.
+# Replace `iris:8120` below (twice) with your argus-iris broker's host and port. The route needs no token:
+# keep 8120 reachable only from this Prometheus host.
 global:
   scrape_interval: 15s
   evaluation_interval: 15s

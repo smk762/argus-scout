@@ -16,8 +16,10 @@ The demo sits on top of the quickstart in `deploy/quickstart` as two compose ove
 
 ```bash
 cd deploy/quickstart
+# Create the file mode 600 before the key is written. A later chmod leaves a window where umask 022 makes it 644.
+(umask 077 && touch demo/config/.env && chmod 600 demo/config/.env)
 echo 'ANTHROPIC_API_KEY=...' >> demo/config/.env  # gitignored; demo.sh adds the API token beside it
-chmod 600 demo/config/.env
+# If demo/config/.env already existed, confirm it is still mode 600: chmod 600 demo/config/.env
 ./demo/demo.sh up
 ./demo/demo.sh run
 
@@ -44,8 +46,10 @@ If a port is taken, move it: `SCOUT_PUBLISH`, `PROMETHEUS_PUBLISH`
 `127.0.0.1` because it runs with anonymous Viewer), and point the script at scout with `SCOUT_URL`.
 The simulator stays on `127.0.0.1:9101` (its `/scenario/` control has no auth).
 
-`./demo/demo.sh reset` returns to the normal scenario. `./demo/demo.sh down` deletes the volumes and the demo's
-runtime files.
+`./demo/demo.sh reset` returns to the normal scenario. `./demo/demo.sh down` stops the stack, deletes its
+volumes, and removes the demo's runtime files: `demo/config/.voice`, `demo/config/scout.db*`,
+`demo/config/scout-reports.log*` and `demo/config/house/tariff.yaml`. It leaves `demo/config/.env` (the API
+key and the generated token) in place.
 
 ## The scenarios
 

@@ -193,3 +193,11 @@ def test_the_health_regexp_finds_status_wherever_the_key_sits(indent):
         assert matches(before, "ok"), before
         assert not matches(before, "degraded"), before
         assert not matches(before, "degraded", {"last": said_ok, "checks": {"dep": said_ok}}), before
+
+
+def test_suite_doc_states_the_unauthenticated_directory_exposure():
+    """GET /directory/sd needs no token; the operator doc must say so and how to limit who can reach it."""
+    text = (ROOT / "docs" / "suite.md").read_text()
+    assert "The route needs no token" in text
+    assert "any host that can reach the broker's" in text
+    assert "Keep port 8120 reachable only from the Prometheus" in text
