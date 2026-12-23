@@ -565,6 +565,7 @@ class StandingApprovals:
         self._file_rules: dict[str, StandingRule] = {}
         self._file_mtime: float | None = None
         self._api_rules: dict[str, StandingRule] = {}
+        self._removing: set[str] = set()
         self.match_counts: dict[str, int] = {}
         self.store = store
         # The HTTP API adds and removes runtime rules from a worker thread while the analysis cycle reads them.
@@ -596,7 +597,10 @@ class StandingApprovals:
     def rules(self, *, include_expired: bool = True) -> list[StandingRule]:
         with self._lock:
             self._reload_locked()
-            rules = [*self._file_rules.values(), *self._api_rules.values()]
+            rules = [
+                *self._file_rules.values(),
+                *(r for rid, r in self._api_rules.items() if rid not in self._removing),
+            ]
         return rules if include_expired else [r for r in rules if not r.expired()]
 
     def get(self, rule_id: str) -> StandingRule | None:
@@ -610,12 +614,21 @@ class StandingApprovals:
         # Never call the store while holding the lock: a caller may hold a store transaction and want the lock.
         with self._lock:
             rule = self._api_rules.get(rule_id)
-        if rule is None:
-            return False
-        if self.store is not None:
-            self.store.delete_runtime_rule(rule_id)
+            if rule is None or rule_id in self._removing:
+                return False
+            self._removing.add(rule_id)
+        try:
+            if self.store is not None:
+                self.store.delete_runtime_rule(rule_id)
+        except Exception:
+            with self._lock:
+                self._removing.discard(rule_id)
+            raise
         with self._lock:
-            self._api_rules.pop(rule_id, None)
+            self._removing.discard(rule_id)
+            removed = self._api_rules.pop(rule_id, None)
+        if removed is None:
+            return False
         log.info("standing_approval.rule_removed", rule_id=rule_id, by=by or "", created_by=rule.created_by)
         return True
 
@@ -681,6 +694,8 @@ class StandingApprovals:
         # find_match released the lock: approve only if the rule is still there, and hold the lock while approving so
         # a remove() either lands first (nothing is approved) or after (the approval preceded the revocation).
         with self._lock:
+            if rule.rule_id in self._removing:
+                return None
             current = self._api_rules.get(rule.rule_id) or self._file_rules.get(rule.rule_id)
             if current is not rule or not rec.approve(rule_id=rule.rule_id, now=now):
                 return None
