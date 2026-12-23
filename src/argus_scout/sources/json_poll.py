@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, MutableMapping
 from dataclasses import dataclass, field
@@ -91,13 +92,18 @@ class Mapped:
     """Things that mapped but deserve a config change (colliding derived ids)."""
 
 
+# A list index as ``int`` reads it: ASCII digits and at most one minus (``str.isdigit`` also says yes to "²", and to
+# more digits than ``int`` will convert).
+_INDEX = re.compile(r"-?[0-9]{1,9}")
+
+
 def lookup(data: Any, path: str) -> Any:
     """The value at a dotted ``path`` in ``data``, or a sentinel when any segment is missing."""
     value = data
     for part in path.split("."):
         if isinstance(value, dict):
             value = value.get(part, _MISSING)
-        elif isinstance(value, list) and part.lstrip("-").isdigit() and -len(value) <= int(part) < len(value):
+        elif isinstance(value, list) and _INDEX.fullmatch(part) and -len(value) <= int(part) < len(value):
             value = value[int(part)]
         else:
             return _MISSING

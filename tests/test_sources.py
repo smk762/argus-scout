@@ -127,6 +127,13 @@ def test_map_response_with_stable_ids_and_skips():
     assert map_response(POLL, worse).events[0].event_id == mapped.events[1].event_id
 
 
+@pytest.mark.parametrize("part", ["--1", "²", "9" * 5000], ids=["two-minus-signs", "superscript-digit", "too-long"])
+def test_lookup_reads_a_segment_that_is_no_list_index_as_missing(part):
+    """Each passes ``str.isdigit`` once its minus signs are stripped, and none is a number ``int`` reads."""
+    assert lookup(ALERTS, f"data.alerts.{part}") is lookup(ALERTS, "data.nope")
+    assert lookup(ALERTS, f"data.alerts.{part}.labels") is lookup(ALERTS, "data.nope")
+
+
 AM = JsonPollSource(
     kind="json_poll",
     name="am",
