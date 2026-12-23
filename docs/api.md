@@ -291,14 +291,14 @@ Read from the store and the policy files at scrape time, so the values survive r
 | `scout_tariff_rate` | gauge | `plan`, `period`, `currency`, `unit` | The active rate, in the currency's minor unit |
 | `scout_tariff_next_change_seconds` | gauge | `next_period` | Seconds until the next period |
 | `scout_recommendations` | gauge | `status` | Recommendations in each status |
-| `scout_approvals_total` | counter | `source` | Approvals in the audit trail, `manual` or `standing` |
+| `scout_approvals_total` | counter | `source` | Approvals in the audit trail, `manual` or `standing` (never pruned; monotonic across restarts) |
 | `scout_inbox_open_events` | gauge | `severity` | Open (unacked, unexpired) status events |
-| `scout_job_runs_total` | counter | `job_name` | Scheduler job runs |
-| `scout_job_errors_total` | counter | `job_name` | Runs that raised |
+| `scout_job_runs_total` | counter | `job_name` | Scheduler job runs recorded in the store (never pruned; monotonic across restarts) |
+| `scout_job_errors_total` | counter | `job_name` | Runs that raised, recorded in the store (never pruned; monotonic across restarts) |
 | `scout_job_last_success_timestamp_seconds` | gauge | `job_name` | When a job last finished cleanly |
 | `scout_job_running` | gauge | `job_name` | 1 while a job runs |
-| `scout_deliveries_total` | counter | `channel`, `result` | Delivery attempts, `sent` or `failed` |
-| `scout_reports_total` | counter | `kind`, `path`, `fallback_reason` | Reports in the store: `path` is `llm` or `template`, `fallback_reason` why the template was used (empty for the model). Pruned reports drop out |
+| `scout_deliveries` | gauge | `channel`, `result` | Delivery attempts currently in the store, `sent` or `failed`. Pruned rows drop out |
+| `scout_reports` | gauge | `kind`, `path`, `fallback_reason` | Reports currently in the store: `path` is `llm` or `template`, `fallback_reason` why the template was used (empty for the model). Pruned reports drop out |
 | `scout_signal_rule_up` | gauge | `rule` | From the last analysis cycle: 1 if Prometheus answered the rule, 0 if it is unknown (an outage, a failed query, a tariff rule with no usable tariff) |
 | `scout_signal_rule_hits` | gauge | `rule` | Instances of an answered rule holding past its `for:` in the last cycle. An unknown rule has no sample here, never a 0 |
 

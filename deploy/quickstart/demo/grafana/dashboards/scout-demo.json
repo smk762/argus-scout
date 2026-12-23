@@ -50,7 +50,7 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "expr": "increase(scout_reports_total{path=\"template\"}[30s]) > 0",
+        "expr": "delta(scout_reports{path=\"template\"}[30s]) > 0",
         "step": "30s",
         "titleFormat": "report from the template",
         "textFormat": "{{kind}}: {{fallback_reason}}"
@@ -578,7 +578,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (path, fallback_reason) (scout_reports_total)",
+          "expr": "sum by (path, fallback_reason) (scout_reports)",
           "legendFormat": "{{path}} {{fallback_reason}}"
         }
       ],
@@ -617,7 +617,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "scout_deliveries_total",
+          "expr": "scout_deliveries",
           "legendFormat": "{{channel}} {{result}}"
         }
       ],

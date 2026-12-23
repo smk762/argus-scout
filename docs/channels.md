@@ -47,7 +47,7 @@ names its worst item), and it counts as `quiet_exempt` when any item in it is.
   successful row per message and channel. Delivering the same report again (a retry, the CLI, a restart) skips
   the channels that already have it. `--force` sends again.
 - **Concurrently and in isolation.** Every channel runs at the same time under its own timeout. A channel that
-  fails, hangs or raises is logged, counted (`scout_deliveries_total{channel,result}` on `/metrics`) and
+  fails, hangs or raises is logged, counted (`scout_deliveries{channel,result}` on `/metrics`) and
   recorded as a failure. The other channels are unaffected, and the redelivery sweep (below) tries the failed
   channel again later.
 - **Voice follows the heartbeat policy.** Voice channels are a separate plugin kind. Scout synthesises speech

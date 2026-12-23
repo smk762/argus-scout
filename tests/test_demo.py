@@ -330,7 +330,7 @@ def test_dashboard_queries_only_metrics_that_exist(simulator):
         for name in metric_names(expr):
             assert name in known or name.startswith("node_"), f"{name!r} in {expr!r} is not exported by anything"
     used = set().union(*(metric_names(e) for e in exprs))
-    assert {"scout_signal_rule_up", "scout_reports_total", "scout_recommendations", "scout_approvals_total"} <= used
+    assert {"scout_signal_rule_up", "scout_reports", "scout_recommendations", "scout_approvals_total"} <= used
 
 
 def test_dashboard_check_bites(simulator):
