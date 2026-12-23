@@ -297,7 +297,10 @@ class RuleBase(_Strict):
     def _optional_duration(cls, value: Any) -> Any:
         return None if value is None else parse_duration(value)
 
-    @field_validator("cooldown", "verify_for")
+    # Not ``clear_after``: zero there is a choice (retire the proposal the first cycle its instance is absent). A
+    # zero ``expires_after`` would read as unset (the engine's default applies), and a zero ``rejection_ttl`` would
+    # raise a rejected proposal again on the very next cycle.
+    @field_validator("rejection_ttl", "expires_after", "cooldown", "verify_for")
     @classmethod
     def _positive(cls, value: timedelta | None) -> timedelta | None:
         if value is not None and value <= timedelta(0):

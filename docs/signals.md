@@ -222,7 +222,9 @@ Each analysis cycle hands the rules' hits to the recommendation engine. For each
   the hit is *cooling* and raises nothing, unless it is more severe than that proposal was.
 - **Expiry.** A proposal is retired, with the reason in its audit trail, when its rule was evaluated and the
   instance has been absent for more than `clear_after` (an hour by default), or when it's past its expiry
-  (`expires_after`, default 7 days after the signal was last seen). Approved recommendations are left alone.
+  (`expires_after`, default 7 days after the signal was last seen). Approved recommendations are left alone, with
+  one exception: a standing-approved one that escalates past a guardrail is retired
+  (see [Standing approvals](#standing-approvals), "Never high-impact or critical").
 - **Unknown is not clear.** If Prometheus can't answer a rule's query, the rule is *unknown* for that cycle: its
   pending clocks are kept, it yields nothing, and the engine doesn't read its silence as the condition clearing.
   The clearing clock restarts after it: a proposal clears only after `clear_after` of answered silence since the
