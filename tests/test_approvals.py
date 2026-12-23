@@ -158,13 +158,87 @@ def test_a_pattern_that_repeats_a_repeat_is_refused(standing, pattern):
 @pytest.mark.parametrize(
     "pattern",
     [
+        "(a|aa)*",
+        "(a|a)+",
+        "(a|ab)*",
+        "(\\d+|\\w+)*",
+        "(a|.)+",
+        "(aa|b|aa)*",
+        "(a|)*",
+    ],
+)
+def test_overlapping_alternation_inside_a_repeat_is_refused(standing, pattern):
+    from argus_scout.approvals import check_pattern
+
+    with pytest.raises(ValueError, match="repeats a repeat"):
+        check_pattern(pattern)
+    approvals = standing(f"rules:\n  - id: slow\n    analyzer: power\n    title_pattern: '{pattern}'\n")
+    assert approvals.rules() == []
+    with pytest.raises(ValueError, match="repeats a repeat"):
+        StandingApprovals().add_from(rec(), "analyzer", title_pattern=pattern)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r"(?:\sp|[^ \t\n]p)*z",  # both branches start on a carriage return, which neither names
+        r"(?:[^\w\s\-./:?]p|.p)*z",  # ... on "!"
+        r"(?:\dp|[^0-9]p)*z",  # ... on a digit that isn't ASCII
+    ],
+    ids=["carriage-return", "punctuation", "non-ascii-digit"],
+)
+def test_alternation_that_overlaps_on_a_character_it_does_not_name_is_refused(pattern):
+    from argus_scout.approvals import check_pattern
+
+    with pytest.raises(ValueError, match="repeats a repeat"):
+        check_pattern(pattern)
+    with pytest.raises(ValueError, match="repeats a repeat"):
+        StandingApprovals().add_from(rec(), "analyzer", title_pattern=pattern)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    ["(?:İp|[a-c]q)*x", "(?:ßp|[a-c]q)*x", "(?:[ß-ü]p|[a-c]q)*x", "(?:[İ-ı]p|[a-c]q)*x"],
+    ids=["dotted-capital-i", "sharp-s", "range-from-sharp-s", "range-from-dotted-i"],
+)
+def test_a_letter_whose_case_change_is_two_characters_is_vetted_not_a_crash(standing, pattern):
+    """``İ`` lowers to two characters and ``ß`` uppers to ``SS``: the overlap check reads each, and the rule loads."""
+    from argus_scout.approvals import check_pattern
+
+    assert check_pattern(pattern) == pattern
+    approvals = standing(f"rules:\n  - id: wide\n    analyzer: power\n    title_pattern: '{pattern}'\n")
+    assert [rule.title_pattern for rule in approvals.rules()] == [pattern]
+
+
+def test_a_backreference_in_a_branch_overlaps_the_other_branches():
+    """``\\1`` is whatever its group matched, here the ``a`` the second branch starts with."""
+    from argus_scout.approvals import check_pattern
+
+    with pytest.raises(ValueError, match="repeats a repeat"):
+        check_pattern(r"(a)(?:(\1)p|ap)*z")
+    assert check_pattern(r"(a)(?:(\1)p|bq)") == r"(a)(?:(\1)p|bq)"  # not under a repeat: nothing to refuse
+
+
+@pytest.mark.parametrize("pattern", [5, None, ["a"], b"a"], ids=["int", "none", "list", "bytes"])
+def test_a_pattern_that_is_not_text_is_a_value_error(pattern):
+    from argus_scout.approvals import check_pattern
+
+    with pytest.raises(ValueError, match="text"):
+        check_pattern(pattern)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
         "(defer|shift).*off-?peak",
+        "(defer|shift)+",
         "fan curve",
         "(\\d+\\.){3}\\d+",
         "(a+){2}",
         "(ab){1,30}",
         "(a++)+",
         "(?>a+)+",
+        "(?>a|aa)*",
         "(x)?(?(1)a+|b)",
         "(?>ab+)c",
     ],
@@ -193,6 +267,17 @@ def test_a_stored_rule_is_held_to_the_file_rules_checks(change, error):
 
     with pytest.raises(ValueError, match=error):
         StandingRule.from_record({**STORED, **change})
+
+
+def test_a_stored_until_rule_with_no_expiry_is_refused_as_the_file_refuses_it():
+    """It would load and then never match, with nothing said: the store skips and logs a row from_record refuses."""
+    from argus_scout.approvals import StandingRule
+
+    for change in ({"scope": "until"}, {"scope": "until", "expires_at": None}, {"scope": "until", "expires_at": ""}):
+        with pytest.raises(ValueError, match="needs expires_at"):
+            StandingRule.from_record({**STORED, **change})
+    kept = StandingRule.from_record({**STORED, "scope": "until", "expires_at": "2030-01-01T00:00:00+00:00"})
+    assert kept.scope == "until" and kept.expires_at is not None
 
 
 def test_a_stored_rule_scout_wrote_reads_back():
@@ -242,6 +327,24 @@ def test_file_reloads_on_change(standing, write_file):
     assert [r.rule_id for r in approvals.rules()] == ["evening-shift"]
     write_file("approvals.yaml", "rules: []\n")
     assert approvals.rules() == []
+
+
+def test_a_rule_file_that_could_not_be_read_is_read_again_without_being_touched(standing, monkeypatch):
+    """A read that fails once (the file is mid-replace, the disk hiccups) must not pin the suite to no file rules
+    until someone touches the file: the unchanged file is read again on the next call."""
+    from argus_scout import approvals as approvals_module
+
+    real, failures = approvals_module.load_rules, [OSError("Input/output error")]
+
+    def load_rules(path):
+        if failures:
+            raise failures.pop()
+        return real(path)
+
+    monkeypatch.setattr(approvals_module, "load_rules", load_rules)
+    approvals = standing()
+    assert approvals.rules() == []  # the failed read: fail closed
+    assert [r.rule_id for r in approvals.rules()] == ["evening-shift"]  # same file, same mtime
 
 
 def test_runtime_rule_matches_same_title_only():
@@ -329,6 +432,18 @@ def test_normalise_title_keeps_non_ascii_letters_apart():
     assert normalise_title("シフト off-peak") != normalise_title("off-peak")
     assert normalise_title("シフト") == "シフト"
     assert normalise_title("!!!") == ""
+
+
+def test_normalise_title_keeps_a_vowel_sign_with_its_letter(standing):
+    """Devanagari and Thai write vowels as combining marks NFKC cannot fold into the consonant: dropping them made
+    two different titles one key, so a ``title_exact`` rule for one approved the other."""
+    assert normalise_title("कि बंद") != normalise_title("का बंद")
+    assert normalise_title("किताब!") == "किताब"  # one word, not split at each sign
+    assert normalise_title("ปิด") != normalise_title("ปด")
+    assert normalise_title("Cafe\u0301 alert") == normalise_title("Café alert") == "café alert"
+    approvals = standing("rules:\n  - id: exact\n    analyzer: power\n    title_exact: कि बंद\n")
+    assert approvals.find_match(rec("कि बंद")) is not None
+    assert approvals.find_match(rec("का बंद")) is None
 
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "argus_scout"

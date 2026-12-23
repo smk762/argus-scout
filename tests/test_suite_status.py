@@ -174,15 +174,21 @@ def network_imports(source: str) -> set[str]:
     and ``pkg.name``, so ``from argus_cortex import net`` is caught as well as ``import argus_cortex.net``.
 
     An import by name (``importlib.import_module``, ``__import__``) could load anything, so it fails closed: it is
-    reported as ``<import_module>`` or ``<__import__>`` whatever it names. The suite modules need neither."""
+    reported as ``<import_module>`` or ``<__import__>`` whatever it names. The suite modules need neither.
+
+    ``from pkg import *`` brings in whatever ``pkg`` holds, so it counts as every network module under ``pkg``. A
+    relative import (``from .x import y``) names only argus_scout's own modules, none of which is a client listed
+    here, so it is recorded under its dotted name and matches nothing."""
     names: set[str] = set()
     dynamic: set[str] = set()
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
             names |= {a.name for a in node.names}
         elif isinstance(node, ast.ImportFrom):
-            module = node.module or ""
+            module = "." * node.level + (node.module or "")
             names |= {module} | {f"{module}.{a.name}" for a in node.names}
+            if any(a.name == "*" for a in node.names):
+                names |= {m for m in NETWORK_MODULES if m.startswith(module + ".")}
         elif isinstance(node, ast.Call):
             func = node.func
             called = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
@@ -228,6 +234,15 @@ def test_the_suite_modules_have_no_network_client_of_their_own():
 def test_the_network_import_check_bites(source):
     assert network_imports(source)
     assert network_imports("from argus_cortex import peers\nfrom urllib.parse import urlsplit\nimport ast") == set()
+
+
+def test_a_star_import_counts_as_every_network_module_under_its_package():
+    assert network_imports("from argus_cortex import *") == {"argus_cortex.net"}
+    assert network_imports("from urllib import *") == {"urllib.request"}
+    assert network_imports("from http import *") == {"http.client"}
+    assert network_imports("from httpx import *") == {"httpx", "httpx.*"}
+    # A star import from a package with no network module under it, and a relative import of scout's own modules.
+    assert network_imports("from argus_cortex.peers import *\nfrom . import net\nfrom .socket import x") == set()
 
 
 # --- states ----------------------------------------------------------------------------------------------------
@@ -336,7 +351,7 @@ async def test_events_for_down_degraded_version_change_and_skew():
     assert {k: [e.summary for e in v] for k, v in events.items()} == {
         "down": ["forge on alpha is down"],
         "health": ["curator on alpha is not healthy", "mask on alpha is not healthy"],
-        "version": ["lens on alpha changed version from 0.14.2 to 0.15.0"],
+        "version": ["lens on alpha changed version to 0.15.0"],
         "skew": ["lens runs different versions"],
     }
     assert events["skew"][0].body_md.endswith(": 0.14.2 on beta, 0.15.0 on alpha.")
@@ -351,6 +366,7 @@ async def test_events_for_down_degraded_version_change_and_skew():
     every = [e for found in events.values() for e in found]
     assert all(e.source == "suite" and e.event_id.startswith("suite:") for e in every)
     assert len({e.event_id for e in every}) == len(every)
+    assert events["version"][0].body_md == "Changed from 0.14.2. Seen within the last 1h."
     assert events["version"][0].payload == {
         "condition": "version",
         "peer": "lens",
@@ -469,7 +485,7 @@ async def test_poll_job_ingests_resolves_cleared_conditions_and_keeps_them_throu
     await job()  # the same reading again: refreshed, not duplicated
     assert sorted(e.summary for e in inbox.open()) == [
         "forge on alpha is down",
-        "lens on alpha changed version from 0.14.2 to 0.15.0",
+        "lens on alpha changed version to 0.15.0",
     ]
     prom.fail.add("*")  # Prometheus is out: the poll fails, and nothing is resolved on no information
     with pytest.raises(SourceError):

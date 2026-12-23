@@ -25,6 +25,7 @@ from __future__ import annotations
 import math
 import re
 import re._constants as _sre  # re's own parser and opcodes, to vet a rule's regex (see check_pattern)
+import sys
 import threading
 import unicodedata
 from collections.abc import Iterable
@@ -54,9 +55,14 @@ def normalise_title(title: str) -> str:
 
     ASCII-only stripping made ``Über alert`` and ``ber alert`` the same key, and turned
     CJK/Cyrillic titles into ``\"\"``. An all-punctuation title still normalises to ``\"\"``.
+
+    Combining marks (category M) are kept with their letter: NFKC has no single character for a Devanagari or Thai
+    vowel sign, and dropping it made ``कि`` and ``का`` the same key.
     """
     text = unicodedata.normalize("NFKC", title).casefold()
-    return " ".join("".join(ch if ch.isalnum() else " " for ch in text).split())
+    return " ".join(
+        "".join(ch if ch.isalnum() or unicodedata.category(ch).startswith("M") else " " for ch in text).split()
+    )
 
 
 _HIGH_IMPACT = r"high|critical|major|significant|severe"
@@ -99,6 +105,223 @@ def guardrail_block(rec: Recommendation) -> str | None:
 # splits its input O(n^2) ways, ``(a+){1,30}`` about as many ways as ``(a+)+``.
 _MAX_OUTER_REPEATS = 3
 
+# Code points every pair of first-character matchers is tried against, besides the ones the pair itself names
+# (:func:`_collect_codes`): Latin as far as IPA, where a rule's pattern nearly always lives, and one each of the kinds
+# a category or a negated class reaches beyond it (a Greek letter, a non-ASCII digit, a wide space, a line separator,
+# a CJK character, one outside the BMP, the last code point).
+_SAMPLE_CODES = (*range(0x250), 0x03B1, 0x0663, 0x2003, 0x2028, 0x4E2D, 0x1F600, sys.maxunicode)
+
+# A first-character matcher for an element this walker can't read (a backreference): it may match anything.
+_ANYTHING: tuple[Any, Any] = (None, None)
+
+
+def _matches_category(cat: Any, code: int) -> bool:
+    try:
+        ch = chr(code)
+    except (ValueError, OverflowError):
+        return False
+    if cat == getattr(_sre, "CATEGORY_DIGIT", None):
+        return ch.isdigit()
+    if cat == getattr(_sre, "CATEGORY_NOT_DIGIT", None):
+        return not ch.isdigit()
+    if cat == getattr(_sre, "CATEGORY_SPACE", None):
+        return ch.isspace()
+    if cat == getattr(_sre, "CATEGORY_NOT_SPACE", None):
+        return not ch.isspace()
+    if cat == getattr(_sre, "CATEGORY_WORD", None):
+        return ch.isalnum() or ch == "_"
+    if cat == getattr(_sre, "CATEGORY_NOT_WORD", None):
+        return not (ch.isalnum() or ch == "_")
+    if cat == getattr(_sre, "CATEGORY_LINEBREAK", None):
+        return code in (10, 11, 12, 13, 0x85, 0x2028, 0x2029)
+    if cat == getattr(_sre, "CATEGORY_NOT_LINEBREAK", None):
+        return code not in (10, 11, 12, 13, 0x85, 0x2028, 0x2029)
+    return False
+
+
+def _matcher_matches_code(op: Any, av: Any, code: int) -> bool:
+    try:
+        ch = chr(code)
+    except (ValueError, OverflowError):
+        return False
+    folded = ch.casefold()
+    if op is _sre.LITERAL:
+        try:
+            lit_ch = chr(av)
+        except (ValueError, OverflowError):
+            return code == av
+        return code == av or folded == lit_ch.casefold()
+    if op is _sre.NOT_LITERAL:
+        try:
+            lit_ch = chr(av)
+        except (ValueError, OverflowError):
+            return code != av
+        return code != av and folded != lit_ch.casefold()
+    if op is _sre.ANY:
+        return code != 10
+    if op is _sre.IN:
+        negate = False
+        items = av
+        if items and items[0][0] is getattr(_sre, "NEGATE", None):
+            negate = True
+            items = items[1:]
+        matched = False
+        for in_op, in_av in items:
+            if in_op is _sre.LITERAL:
+                try:
+                    lit_ch = chr(in_av)
+                except (ValueError, OverflowError):
+                    if code == in_av:
+                        matched = True
+                        break
+                    continue
+                if code == in_av or folded == lit_ch.casefold():
+                    matched = True
+                    break
+            elif in_op is getattr(_sre, "RANGE", None):
+                low, high = in_av
+                if low <= code <= high:
+                    matched = True
+                    break
+                for f in folded:
+                    if low <= ord(f) <= high:
+                        matched = True
+                        break
+                if matched:
+                    break
+            elif in_op is getattr(_sre, "CATEGORY", None):
+                if _matches_category(in_av, code):
+                    matched = True
+                    break
+        return not matched if negate else matched
+    return False
+
+
+def _case_variants(code: int) -> set[int]:
+    """``code`` and every code point its character lowers, uppers or case-folds to. One character can become
+    several (``İ`` lowers to two, ``ß`` uppers to ``SS``); each is kept, since a candidate too many costs nothing."""
+    codes = {code}
+    for variant in (chr(code).lower(), chr(code).upper(), chr(code).casefold()):
+        codes.update(ord(ch) for ch in variant)
+    return codes
+
+
+def _collect_codes(op: Any, av: Any) -> set[int]:
+    """Code points worth trying against a first-character matcher: each literal and range it names (a range's ends
+    and middle), the code point on either side (where a negated class starts to match), and their case variants.
+    What a category matches comes from :data:`_SAMPLE_CODES`."""
+    spans: list[tuple[int, int]] = []
+    if op in (_sre.LITERAL, _sre.NOT_LITERAL):
+        spans.append((av, av))
+    elif op is _sre.IN:
+        for in_op, in_av in av:
+            if in_op is _sre.LITERAL:
+                spans.append((in_av, in_av))
+            elif in_op is _sre.RANGE:
+                spans.append((in_av[0], in_av[1]))
+    codes: set[int] = set()
+    for low, high in spans:
+        for code in (low - 1, low, (low + high) // 2, high, high + 1):
+            if 0 <= code <= sys.maxunicode:
+                codes |= _case_variants(code)
+    return codes
+
+
+def _two_matchers_overlap(m1: tuple[Any, Any], m2: tuple[Any, Any]) -> bool:
+    if m1 is _ANYTHING or m2 is _ANYTHING:
+        return True
+    op1, av1 = m1
+    op2, av2 = m2
+    if op1 is _sre.ANY and op2 is _sre.ANY:
+        return True
+    if op1 is _sre.LITERAL and op2 is _sre.LITERAL:
+        try:
+            return av1 == av2 or chr(av1).casefold() == chr(av2).casefold()
+        except (ValueError, OverflowError):
+            return av1 == av2
+    candidates = _collect_codes(op1, av1) | _collect_codes(op2, av2) | set(_SAMPLE_CODES)
+    return any(_matcher_matches_code(op1, av1, c) and _matcher_matches_code(op2, av2, c) for c in candidates)
+
+
+def _first_matchers(items: Any) -> tuple[bool, list[tuple[Any, Any]]]:
+    """Return (can_match_empty, list_of_first_char_matchers).
+
+    An element this walker can't read (a backreference, whose text is whatever its group matched) counts both ways
+    at once: it may be empty, and it may start with anything (:data:`_ANYTHING`), so a branch that holds one overlaps
+    every other branch."""
+    matchers: list[tuple[Any, Any]] = []
+    can_be_empty = True
+    for op, av in items:
+        if op in (_sre.ASSERT, _sre.ASSERT_NOT) or op is getattr(_sre, "AT", None):
+            continue
+        if op is _sre.SUBPATTERN:
+            sub_empty, sub_matchers = _first_matchers(av[-1])
+            matchers.extend(sub_matchers)
+            if not sub_empty:
+                can_be_empty = False
+                break
+        elif op is _sre.BRANCH:
+            branch_empty = False
+            for branch in av[1]:
+                b_empty, b_matchers = _first_matchers(branch)
+                matchers.extend(b_matchers)
+                if b_empty:
+                    branch_empty = True
+            if not branch_empty:
+                can_be_empty = False
+                break
+        elif op in (_sre.MAX_REPEAT, _sre.MIN_REPEAT, _sre.POSSESSIVE_REPEAT):
+            low, _high, inner = av
+            inner_empty, inner_matchers = _first_matchers(inner)
+            matchers.extend(inner_matchers)
+            if low > 0 and not inner_empty:
+                can_be_empty = False
+                break
+        elif op is _sre.ATOMIC_GROUP:
+            g_empty, g_matchers = _first_matchers(av)
+            matchers.extend(g_matchers)
+            if not g_empty:
+                can_be_empty = False
+                break
+        elif op is _sre.GROUPREF_EXISTS:
+            _group, yes, no = av
+            yes_empty, yes_matchers = _first_matchers(yes)
+            matchers.extend(yes_matchers)
+            no_empty = True
+            if no is not None:
+                no_empty, no_matchers = _first_matchers(no)
+                matchers.extend(no_matchers)
+            if not (yes_empty or no_empty):
+                can_be_empty = False
+                break
+        elif op in (_sre.LITERAL, _sre.NOT_LITERAL, _sre.ANY, _sre.IN):
+            matchers.append((op, av))
+            can_be_empty = False
+            break
+        else:
+            matchers.append(_ANYTHING)
+            return True, matchers
+    return can_be_empty, matchers
+
+
+def _branches_overlap(branches: Iterable[Any]) -> bool:
+    """Whether any pair of alternation branches can match overlapping prefixes."""
+    branch_list = list(branches)
+    if len(branch_list) < 2:
+        return False
+    parsed_branches = [_first_matchers(b) for b in branch_list]
+    if any(can_empty for can_empty, _ in parsed_branches):
+        return True
+    for i in range(len(parsed_branches)):
+        _, matchers_i = parsed_branches[i]
+        for j in range(i + 1, len(parsed_branches)):
+            _, matchers_j = parsed_branches[j]
+            for mi in matchers_i:
+                for mj in matchers_j:
+                    if _two_matchers_overlap(mi, mj):
+                        return True
+    return False
+
 
 def _nested_repeat(items: Any, outer: float = 1) -> bool:
     """Whether a parsed pattern runs something that repeats a variable number of times more than
@@ -126,6 +349,8 @@ def _nested_repeat(items: Any, outer: float = 1) -> bool:
             if _nested_repeat(av[-1], outer):
                 return True
         elif op is _sre.BRANCH:
+            if outer > _MAX_OUTER_REPEATS and _branches_overlap(av[1]):
+                return True
             if any(_nested_repeat(branch, outer) for branch in av[1]):
                 return True
         elif op in (_sre.ASSERT, _sre.ASSERT_NOT):
@@ -145,13 +370,15 @@ def check_pattern(pattern: str) -> str:
 
     A rule's pattern runs against every proposal, in the analysis cycle, and Python's ``re`` has no timeout, so one
     that backtracks catastrophically would stall scout. A variable repeat inside an unbounded repeat, or inside
-    repeats bounded above :data:`_MAX_OUTER_REPEATS` (``(a+)+``, ``(\\w+\\s?)*``, ``(.*,)*``, ``(a+){1,30}``), is the
-    usual cause, and is refused. Overlapping alternatives (``(a|a)*``) are not caught; patterns are capped in length
-    where they come in over HTTP.
+    repeats bounded above :data:`_MAX_OUTER_REPEATS` (``(a+)+``, ``(\\w+\\s?)*``, ``(.*,)*``, ``(a+){1,30}``), or an
+    alternation with overlapping branch prefixes under such a repeat (``(a|aa)*``, ``(a|a)+``), is refused. Patterns
+    are capped in length where they come in over HTTP.
 
     A pattern ``re`` can parse but not compile (a look-behind of variable width), or refuses with something other
     than ``re.error`` (a repeat count or a nesting depth beyond its limits), is a :class:`ValueError` too: a rule
     is refused when it is loaded, never by raising on the first proposal it is matched against."""
+    if not isinstance(pattern, str):
+        raise ValueError(f"a pattern is text, not {type(pattern).__name__}")
     try:
         parsed = _sre_parse(pattern)
     except (re.error, OverflowError, RecursionError) as exc:
@@ -245,7 +472,8 @@ class StandingRule:
 
         Held to :meth:`from_dict`'s checks, since a stored row is no more trusted than the file: a pattern
         :func:`check_pattern` refuses, or a rule with no selector (``to_dict`` always writes ``analyzer``, so a row
-        without one was not written by scout), raises :class:`ValueError` rather than matching everything."""
+        without one was not written by scout), raises :class:`ValueError` rather than matching everything. So does
+        an ``until`` rule with no expiry, which would otherwise load and never match."""
         for key in ("title_pattern", "action_pattern"):
             if raw.get(key):
                 check_pattern(str(raw[key]))
@@ -255,7 +483,7 @@ class StandingRule:
         if scope not in ("analyzer", "until"):
             raise ValueError(f"scope must be analyzer or until, got {scope!r}")
         origin = raw.get("origin")
-        return cls(
+        rule = cls(
             rule_id=str(raw["rule_id"]),
             scope=scope,
             analyzer=str(raw.get("analyzer") or "*"),
@@ -270,6 +498,9 @@ class StandingRule:
             created_at=parse_dt(raw.get("created_at")) or datetime.now(UTC),
             created_by=str(raw.get("created_by") or ""),
         )
+        if rule.scope == "until" and rule.expires_at is None:
+            raise ValueError("scope 'until' needs expires_at")
+        return rule
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -326,6 +557,7 @@ class StandingApprovals:
         self.path = str(path) if path else ""
         self._file_rules: dict[str, StandingRule] = {}
         self._file_mtime: float | None = None
+        self._file_read_error: str | None = None
         self._api_rules: dict[str, StandingRule] = {}
         self.match_counts: dict[str, int] = {}
         self.store = store
@@ -344,12 +576,19 @@ class StandingApprovals:
             return
         if mtime == self._file_mtime:
             return
-        self._file_mtime = mtime
         try:
             rules, errors = load_rules(self.path)
-        except Exception as exc:  # noqa: BLE001 — keep running with no file rules
+        except OSError as exc:
+            # The file is there but could not be read. That can pass without the file changing, so its mtime is
+            # not recorded and the next call reads it again. No file rules until then; warned once per error.
+            if str(exc) != self._file_read_error:
+                log.warning("standing_approval.load_failed", path=self.path, error=str(exc))
+            self._file_rules, self._file_mtime, self._file_read_error = {}, None, str(exc)
+            return
+        except Exception as exc:  # noqa: BLE001 — keep running with no file rules, until the file changes
             log.warning("standing_approval.load_failed", path=self.path, error=str(exc))
             rules, errors = [], []
+        self._file_mtime, self._file_read_error = mtime, None
         for error in errors:
             log.warning("standing_approval.bad_rule", path=self.path, error=error)
         self._file_rules = {r.rule_id: r for r in rules}

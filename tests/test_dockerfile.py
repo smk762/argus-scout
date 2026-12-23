@@ -56,11 +56,11 @@ def _env_settings(lines: list[str]) -> dict[str, str]:
     ``NAME value`` (the rest of the line is the value). Continuations are already joined by :func:`_instructions`."""
     env: dict[str, str] = {}
     for rest in lines:
-        words = shlex.split(rest)
-        if words and "=" not in words[0]:  # ENV NAME value with spaces
-            env[words[0]] = rest.split(None, 1)[1].strip() if len(words) > 1 else ""
+        name, _, value = rest.strip().partition(" ")
+        if name and "=" not in name:  # ENV NAME value: the value is free text, quotes and all, so never tokenised
+            env[name] = value.strip()
             continue
-        for word in words:
+        for word in shlex.split(rest):
             name, sep, value = word.partition("=")
             assert sep and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name), f"unreadable ENV setting {word!r}"
             env[name] = value
@@ -176,6 +176,9 @@ def test_image_command_parse_is_strict(args):
         (["A=1 B=2"], {"A": "1", "B": "2"}),  # several settings on one line
         (['X="a b" Y=c'], {"X": "a b", "Y": "c"}),  # a quoted value keeps its space
         (["NAME some value"], {"NAME": "some value"}),  # the legacy space-separated form
+        (["GREETING don't"], {"GREETING": "don't"}),  # whose value is free text: an unpaired quote is no error
+        (['MOTTO   say "hi" now'], {"MOTTO": 'say "hi" now'}),
+        (["EMPTY"], {"EMPTY": ""}),
         (["A=1   B=2"], {"A": "1", "B": "2"}),  # a joined continuation leaves extra spaces
     ],
 )
@@ -188,3 +191,19 @@ def test_indented_and_continued_env_lines_are_read(tmp_path, monkeypatch):
     dockerfile.write_text('FROM x\n  ENV A=1 \\\n      B="two words"\nCMD ["a"]\n')
     monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
     assert _image_env() == {"A": "1", "B": "two words"}
+
+
+def test_dockerfile_pins_uv_image():
+    """The build-tool image must be pinned to a specific version tag or digest, not a mutable tag like latest."""
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    match = re.search(r"--from=([^\s]+)", dockerfile)
+    assert match, "the Dockerfile has no COPY --from stage"
+    image = match.group(1)
+    assert "ghcr.io/astral-sh/uv" in image
+    assert not image.endswith(":latest"), f"uv image must not use mutable tag :latest: {image}"
+    if "@sha256:" in image:
+        digest = image.rpartition("@")[2]
+        assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+    else:
+        tag = image.rpartition(":")[2]
+        assert re.fullmatch(r"v?\d+\.\d+\.\d+", tag), f"uv image must be pinned to an exact version: {image}"
