@@ -385,6 +385,75 @@ def test_file_rules_cannot_be_removed_at_runtime(standing):
     assert approvals.get("evening-shift") is not None
 
 
+def test_concurrent_remove_succeeds_once_and_blocks_inflight_apply():
+    """Two concurrent remove() calls on the same runtime rule must not both succeed, and apply() must not approve
+    using a rule whose deletion is in flight; if the store delete raises, the rule stays in place."""
+    import threading
+
+    entered = threading.Event()
+    proceed = threading.Event()
+    deletes: list[str] = []
+
+    class BlockingStore:
+        def load_runtime_rules(self):
+            return []
+
+        def save_runtime_rule(self, rule) -> None:
+            pass
+
+        def delete_runtime_rule(self, rule_id: str) -> bool:
+            deletes.append(rule_id)
+            entered.set()
+            assert proceed.wait(5)
+            return True
+
+    approvals = StandingApprovals(store=BlockingStore())
+    first = rec()
+    assert first.approve()
+    rule = approvals.add_from(first, "analyzer")
+    assert rule is not None
+
+    results: list[bool] = []
+    t1 = threading.Thread(target=lambda: results.append(approvals.remove(rule.rule_id, by="alice")))
+    t1.start()
+    assert entered.wait(5)
+
+    # While t1 is deleting from the store, a second remove() returns False and apply() cannot use the rule.
+    assert approvals.remove(rule.rule_id, by="bob") is False
+    candidate = rec()
+    assert approvals.apply(candidate) is None
+    assert candidate.status == Status.PROPOSED
+
+    proceed.set()
+    t1.join(timeout=5)
+    assert results == [True]
+    assert deletes == [rule.rule_id]
+    assert approvals.rules() == []
+
+
+def test_failed_store_delete_restores_rule_visibility():
+    class FailingStore:
+        def load_runtime_rules(self):
+            return []
+
+        def save_runtime_rule(self, rule) -> None:
+            pass
+
+        def delete_runtime_rule(self, rule_id: str) -> bool:
+            raise RuntimeError("disk full")
+
+    approvals = StandingApprovals(store=FailingStore())
+    first = rec()
+    assert first.approve()
+    rule = approvals.add_from(first, "analyzer")
+    assert rule is not None
+
+    with pytest.raises(RuntimeError, match="disk full"):
+        approvals.remove(rule.rule_id)
+    assert approvals.get(rule.rule_id) is rule
+    assert approvals.apply(rec()) is rule
+
+
 def test_briefing_line(standing):
     approvals = standing()
     recs = [rec(), rec("Shift backups to off-peak")]
