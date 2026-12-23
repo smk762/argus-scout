@@ -215,9 +215,12 @@ def test_the_simulator_sees_only_its_tariff_directory_and_runs_unprivileged(tmp_
 
 
 def test_grafana_takes_no_login_so_its_default_admin_opens_nothing():
-    env = compose_file("compose.demo.yaml")["services"]["grafana"]["environment"]
+    grafana = compose_file("compose.demo.yaml")["services"]["grafana"]
+    env = grafana["environment"]
     assert env["GF_AUTH_ANONYMOUS_ORG_ROLE"] == "Viewer"
     assert env["GF_AUTH_DISABLE_LOGIN_FORM"] == "true" and env["GF_AUTH_BASIC_ENABLED"] == "false"
+    # Hard-coded loopback host: anonymous Viewer must never be published off 127.0.0.1 via an env override.
+    assert grafana["ports"] and all(str(p).startswith("127.0.0.1:") for p in grafana["ports"])
 
 
 def test_demo_is_published_on_loopback_only_and_writes_need_a_token():

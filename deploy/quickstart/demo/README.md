@@ -39,8 +39,9 @@ Then open:
   is watching the face, mask answers "not ready" and scout skips it. The text log still gets every report. For a
   recording you publish, keep to a cleared face (stock or synthetic), never a personal one.
 
-If a port is taken, move it: `SCOUT_PUBLISH`, `PROMETHEUS_PUBLISH`, `GRAFANA_PUBLISH`
-(for example `SCOUT_PUBLISH=127.0.0.1:18400`), and point the script at it with `SCOUT_URL`.
+If a port is taken, move it: `SCOUT_PUBLISH`, `PROMETHEUS_PUBLISH`
+(for example `SCOUT_PUBLISH=127.0.0.1:18400`), or `GRAFANA_PORT` (for example `GRAFANA_PORT=13000`; Grafana stays on
+`127.0.0.1` because it runs with anonymous Viewer), and point the script at scout with `SCOUT_URL`.
 The simulator stays on `127.0.0.1:9101` (its `/scenario/` control has no auth).
 
 `./demo/demo.sh reset` returns to the normal scenario. `./demo/demo.sh down` deletes the volumes and the demo's

@@ -74,7 +74,8 @@ services:
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_NEWS_NEWS_FEED_ENABLED: "false"
     ports:
-      - "${GRAFANA_PUBLISH:-127.0.0.1:3000}:3000"
+      # Hard-coded loopback: Grafana runs with anonymous Viewer, so an env override must not open it on the LAN.
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
     volumes:
       - ./demo/grafana/provisioning:/etc/grafana/provisioning:ro,z
       - ./demo/grafana/dashboards:/var/lib/grafana/dashboards:ro,z
