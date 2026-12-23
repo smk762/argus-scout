@@ -134,3 +134,31 @@ def test_iris_override_scrapes_and_probes_the_directory(config, compose):
     assert mount.split(":")[1] == base_mount.split(":")[1] == "/etc/prometheus/prometheus.yml"
     image = override["services"]["blackbox"]["image"]
     assert re.fullmatch(r"v?\d+\.\d+\.\d+", image.rpartition(":")[2]), "pin an exact version"
+
+
+def test_the_health_regexp_reads_a_real_service_health_body():
+    """The blackbox module tells ``ok`` from ``degraded`` by this regexp alone, so it is held to the body
+    argus-cortex's ``ServiceHealth`` really writes, compact or indented, and docs/suite.md shows the one shipped."""
+    from datetime import UTC, datetime
+
+    from argus_cortex.service import DependencyCheck, ServiceHealth
+
+    blackbox = yaml.safe_load((QUICKSTART / "blackbox.yml").read_text())
+    (pattern,) = blackbox["modules"]["argus_health"]["http"]["fail_if_body_not_matches_regexp"]
+    documented = re.search(r"fail_if_body_not_matches_regexp:\n\s+- '(.+)'", (ROOT / "docs" / "suite.md").read_text())
+    assert documented and documented.group(1) == pattern
+
+    def body(status: str, indent: int | None, **checks: bool) -> str:
+        health = ServiceHealth(
+            service="argus-lens",
+            version="0.15.0",
+            status=status,
+            started_at=datetime(2026, 6, 1, tzinfo=UTC),
+            checks={name: DependencyCheck(ok=ok, detail="status ok") for name, ok in checks.items()},
+        )
+        return health.model_dump_json(indent=indent)
+
+    for indent in (None, 2):
+        assert re.search(pattern, body("ok", indent, store=True))
+        assert not re.search(pattern, body("degraded", indent, store=False, cache=True))
+        assert not re.search(pattern, body("starting", indent))
