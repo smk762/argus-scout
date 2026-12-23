@@ -63,6 +63,9 @@ Run one test: `uv run --no-sync pytest tests/test_x.py::test_name -q`.
 - **Check `docs/adr/` before reversing a decision.** A change of mind is a new ADR that supersedes the old one.
   Agents draft ADRs as `proposed`; a person accepts them.
 - **Versions come from git tags** (`hatch-vcs`): tag `vX.Y.Z` to release, never edit a version by hand.
+- **A user-facing change adds a line to `CHANGELOG.md`** under `[Unreleased]`, in the same PR; mark a breaking one
+  **Breaking**. Before the tag, a release moves those notes under `[X.Y.Z] - YYYY-MM-DD`, which
+  becomes the GitHub Release's notes, and leaves `[Unreleased]` empty.
 - A wire schema checked in alongside its types is regenerated and committed with them, never left to drift.
 - **`uv.lock` is committed** (the pinned set the readiness check asks for). Run `uv lock` after changing a
   dependency in `pyproject.toml` and commit the result with it; nothing checks that yet.
@@ -77,4 +80,5 @@ CI runs through the shared [`argus-ci`](https://github.com/smk762/argus-ci) reus
 to pull template (CI/release/tooling) changes. `.github/workflows/quickstart.yml` is this repo's own, not
 copier-managed. `.github/workflows/import-contracts.yml` calls argus-ci's import-contracts workflow
 (`.importlinter`: the CLI and server are the entry points, source plugins stay layered, and the sibling-import
-rule above is checked). Release publishes to PyPI (OIDC trusted publishing) and GHCR on `v*` tags.
+rule above is checked). Release publishes to PyPI (OIDC trusted publishing) and GHCR on `v*` tags, then creates the
+GitHub Release from `CHANGELOG.md`.
