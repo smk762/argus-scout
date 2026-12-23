@@ -75,7 +75,11 @@ def _release_notes(changelog: str, version: str) -> str:
     awk = next(line for line in step["run"].splitlines() if "awk" in line).strip().removesuffix("\\").strip()
     program = awk.split("'")[1]
     return subprocess.run(
-        ["awk", "-v", f"head=## [{version}]", program], input=changelog, capture_output=True, text=True, check=True
+        ["awk", "-v", f"head=## [{version}]", program],
+        input=changelog,
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout
 
 
