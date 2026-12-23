@@ -3,9 +3,8 @@
 A source is where status events come from: a CI job, a backup script, Alertmanager, anything that can say
 "this is wrong" in JSON. Scout records each event in its inbox, and the heartbeat policy decides whether it's
 worth a status update. Sources only produce events. Nothing a source sends can make scout act, and a poller only
-asks the one status endpoint its config names: it never connects to the hosts it reports on. If that endpoint
-answers with a redirect, the poller follows it only to a public address and without the credentials (see
-[`json_poll`](#json_poll), "Auth and limits").
+fetches its configured status endpoint (following redirects only within that origin or to public addresses, without
+credentials): it never connects to the hosts it reports on.
 
 Three kinds are built in, and others come from plugins:
 
@@ -152,9 +151,10 @@ any item was skipped as malformed, resolves nothing. Turn it off for an endpoint
 
 **Auth and limits.** `auth_env` names the variable whose value goes in `auth_header` (default `Authorization`),
 so `SCOUT_BACKUPS_AUTH=Bearer <TOKEN>` in `.env`. If the variable is unset the poll fails rather than going out
-without credentials. Only the configured scheme, host and port are reachable (a LAN address is fine). A redirect
+without credentials. Only the configured scheme, host and port skip the public-address rule (so a LAN address is fine). A redirect
 is checked again: to the same scheme, host and port it is allowed, and to anything else (another host, or another port
-or scheme on the same host, such as `http://` to `https://`) it must pass the public-address rule. A hop that changes the scheme, host or port drops the auth header. Responses are capped at 4 MiB and 500
+or scheme on the same host, such as `http://` to `https://`) it must pass the public-address rule, so a redirect may
+reach a public address but never another private or LAN address. A hop that changes the scheme, host or port drops the auth header. Responses are capped at 4 MiB and 500
 items, and a poll gives up after 30 seconds.
 
 **Try it** without writing anything, then for real:

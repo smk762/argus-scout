@@ -309,6 +309,17 @@ async def test_poll_once_failures_are_source_errors():
         await poll_once(POLL, environ={"ALERTS_AUTH": "x"}, fetcher=failing)
 
 
+async def test_a_reply_nested_deeper_than_json_reads_is_a_source_error():
+    """A few thousand brackets fit well inside MAX_BYTES and make ``json.loads`` raise RecursionError, which is
+    neither a decode error nor a SourceError: the poll must report it like any other unreadable reply."""
+
+    async def fetcher(url, **kwargs):
+        return reply(b"[" * 100_000, 200)
+
+    with pytest.raises(SourceError, match="nested too deeply"):
+        await poll_once(POLL, environ={"ALERTS_AUTH": "x"}, fetcher=fetcher)
+
+
 async def test_poll_once_through_argus_cortex_net_reaches_a_lan_host():
     """The real afetch, with a stubbed resolver and transport: no network. The configured host resolves
     to a private address, which the allowlist admits; a redirect to another private host is refused."""
