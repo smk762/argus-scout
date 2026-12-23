@@ -89,9 +89,11 @@ def test_changelog_sections_are_dated_newest_first_and_never_empty() -> None:
     changelog = (ROOT / "CHANGELOG.md").read_text()
     unreleased, *released = re.findall(r"^## .*$", changelog, flags=re.MULTILINE)
     assert unreleased == "## [Unreleased]"
-    found = [re.fullmatch(r"## \[(\d+\.\d+\.\d+)\] - (\d{4}-\d{2}-\d{2})", heading) for heading in released]
+    # A pre-release tag (v0.4.0-rc.1) needs a section too, headed exactly as tagged: the release job looks it up by that.
+    heading = r"## \[(\d+\.\d+\.\d+(?:-?(?:a|b|rc)\.?\d+)?)\] - (\d{4}-\d{2}-\d{2})"
+    found = [re.fullmatch(heading, line) for line in released]
     assert all(found), f"not '## [X.Y.Z] - YYYY-MM-DD': {released}"
     order = [(date.fromisoformat(m[2]), Version(m[1])) for m in found if m]
     assert order == sorted(order, reverse=True)
-    for _, version in order:
-        assert _release_notes(changelog, str(version)).strip(), f"the {version} section is empty"
+    for version in (m[1] for m in found if m):  # as written: Version would turn 0.4.0-rc.1 into 0.4.0rc1
+        assert _release_notes(changelog, version).strip(), f"the {version} section is empty"

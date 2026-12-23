@@ -20,6 +20,8 @@ workflow's GitHub Release takes its notes from that section and fails without on
   `scout_deliveries`, because pruning the store lowers them. Update dashboards and alerts that use the old names (#122).
 - **Breaking:** a signal rule with `rejection_ttl: 0s` or `expires_after: 0s` is refused. Leave the key out for the
   default (#134).
+- **Breaking:** a standing-approval rule regex with overlapping alternatives inside a repeat, like `(a|aa)+`, is
+  refused: it can take exponential time (#113, #123).
 - **Breaking (demo):** Grafana is published on `127.0.0.1` only. `GRAFANA_PUBLISH` is gone; `GRAFANA_PORT` moves the
   port (#120).
 - A version-change event's summary names only the new version, so it no longer changes while the event lasts. The old
@@ -28,8 +30,6 @@ workflow's GitHub Release takes its notes from that section and fails without on
 
 ### Fixed
 - Standing approvals:
-  - A rule regex with overlapping alternatives inside a repeat, like `(a|aa)+`, is refused: it can take exponential
-    time (#113, #123).
   - Titles that differ only in a combining mark, such as a Devanagari or Thai vowel sign, no longer match the same
     rule (#133).
   - An `until` rule stored without an expiry is skipped and logged instead of loading and never matching (#133).
@@ -79,8 +79,7 @@ rule, so run `argus-scout check config scout.yaml` before you restart.
   (#69). A fractional number keeps the default instead of being cut to a whole one (#63).
 - **Breaking:** signals files refuse out-of-range durations, escalation steps that don't rise in severity (#58), and
   escalation thresholds that aren't finite (#68).
-- **Breaking:** a source's `interval` must be finite and at most a year (#58), and `json_poll` refuses items whose
-  configured id is empty (#79).
+- **Breaking:** a source's `interval` must be finite and at most a year (#58).
 - **Breaking (suite file):** `compose.suite.yaml` mounts the directory `/etc/argus` and adds group 8120, instead of
   mounting `~/.config/argus/suite.env`. `python -m argus_cortex.settings --container` prints the host setup (#53).
 - A Prometheus outage restarts the clock for clearing a proposal, so time scout couldn't see never counts as clear
@@ -191,8 +190,8 @@ rule, so run `argus-scout check config scout.yaml` before you restart.
   control a reasoning model's thinking (#27).
 
 ### Changed
-- `services.llm.max_tokens` defaults to 800 for briefings and 400 for status reports, and may be at most half of
-  `context_tokens` (#27).
+- **Breaking:** `services.llm.max_tokens` may be at most half of `context_tokens` (#27).
+- `services.llm.max_tokens` defaults to 800 for briefings and 400 for status reports (#27).
 
 ### Fixed
 - A model answer that was cut off, is too short or leaves out an open warning, critical or needs-ack item is no longer
