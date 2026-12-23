@@ -168,13 +168,32 @@ def shell_function(path: Path, name: str) -> str:
     return match.group(1)
 
 
+def strip_shell_comment(line: str) -> str:
+    """``line`` up to its comment. A ``#`` starts one only at the start of a word and outside quotes: not in
+    ``$#``, ``${#arr[@]}``, ``a#b``, ``"issue #3"`` or after a backslash. Quotes are tracked within the line."""
+    quote, i = "", 0
+    while i < len(line):
+        ch = line[i]
+        if ch == "\\" and quote != "'":
+            i += 2  # the next character is escaped, whatever it is
+            continue
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (i == 0 or line[i - 1].isspace()):
+            return line[:i]
+        i += 1
+    return line
+
+
 def live_shell_statements(body: str) -> list[str]:
     """Executable statements in a shell function body: comments and blank lines dropped."""
     out = []
     for line in body.splitlines():
-        code = line.split("#", 1)[0].rstrip()
-        if code.strip():
-            out.append(code.strip())
+        code = strip_shell_comment(line).strip()
+        if code:
+            out.append(code)
     return out
 
 
@@ -190,6 +209,15 @@ def test_live_shell_statements_ignore_commented_chmod():
     body = '  # chmod 1777 "$HERE/config/house"\n  true\n'
     assert live_shell_statements(body) == ["true"]
     assert 'chmod 1777 "$HERE/config/house"' not in live_shell_statements(body)
+
+
+def test_live_shell_statements_cut_only_at_a_real_comment():
+    """A ``#`` inside a word or a quoted string is code: cutting there hid the rest of the statement from a check."""
+    kept = ["[ $# -eq 0 ]", 'echo "issue #3"', "echo 'a # b'", "n=${#args[@]}", "echo a#b", "echo \\# not one"]
+    assert live_shell_statements("\n".join(kept)) == kept
+    assert live_shell_statements("  true # then a comment\n") == ["true"]
+    assert live_shell_statements('echo "it\'s" \'a "b"\' # trailing\n') == ['echo "it\'s" \'a "b"\'']
+    assert live_shell_statements("dc() { # shellcheck disable=SC2046\n\t# only a comment\n") == ["dc() {"]
 
 
 def test_the_simulator_sees_only_its_tariff_directory_and_runs_unprivileged(tmp_path):
@@ -216,7 +244,11 @@ def test_the_simulator_sees_only_its_tariff_directory_and_runs_unprivileged(tmp_
 
 def test_grafana_takes_no_login_so_its_default_admin_opens_nothing():
     env = compose_file("compose.demo.yaml")["services"]["grafana"]["environment"]
+    # Anonymous access is off unless enabled, and the Viewer role below means nothing without it. Compared as
+    # text: compose passes an unquoted YAML true through as "True", which Grafana does not read as true.
+    assert env["GF_AUTH_ANONYMOUS_ENABLED"] == "true"
     assert env["GF_AUTH_ANONYMOUS_ORG_ROLE"] == "Viewer"
+    assert not {"GF_SECURITY_ADMIN_USER", "GF_SECURITY_ADMIN_PASSWORD"} & set(env), "no admin login is configured"
     assert env["GF_AUTH_DISABLE_LOGIN_FORM"] == "true" and env["GF_AUTH_BASIC_ENABLED"] == "false"
 
 
