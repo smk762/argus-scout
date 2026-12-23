@@ -38,9 +38,10 @@ note() { printf '   %s\n' "$*"; }
 token() { sed -n 's/^SCOUT_API_TOKEN=//p' "$ENV_FILE"; }
 
 api() { # api METHOD PATH [JSON]
-  local args=(-fsS -X "$1" "$SCOUT$2" -H "Authorization: Bearer $(token)")
+  # The token reaches curl on stdin (-H @-), never in its arguments: those any local user can read from ps.
+  local args=(-fsS -X "$1" "$SCOUT$2" -H @-)
   [[ $# -ge 3 ]] && args+=(-H 'Content-Type: application/json' --data "$3")
-  curl "${args[@]}"
+  curl "${args[@]}" <<<"Authorization: Bearer $(token)"
 }
 
 # Recommendations matching an analyzer (and optionally status/severity), as "id revision status severity title".
