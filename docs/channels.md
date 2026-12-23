@@ -201,17 +201,28 @@ failure. Scout never sends the message without the credentials you configured.
 |---|---|
 | `Content-Type` | `application/json` |
 | `User-Agent` | `argus-scout/<version>` |
-| `X-Scout-Delivery` | The message's `delivery_id`. A message always carries the same id, so a receiver can drop repeats. |
+| `X-Scout-Delivery` | The message's `delivery_id`, the same value as in the body. A message always carries the same id, so a receiver can drop repeats. The header itself is not signed: see below. |
 | `X-Scout-Timestamp` | Unix seconds at send time |
 | `X-Scout-Signature` | Sent only with `secret_env`: `sha256=` followed by the hex HMAC-SHA256 of `<timestamp>.<raw body>` |
 
-To verify a signature, recompute it over the exact bytes you received and compare in constant time. Reject a
-timestamp that is too old.
+To verify a signature, recompute it over the exact bytes you received and compare in constant time. The signature
+covers the timestamp and the body, so neither can be changed without breaking it, but a captured request stays
+valid as it is. Two checks close that:
+
+- **Reject an old timestamp.** Five minutes suits the defaults. Scout signs a delivery when it sends it and its
+  retries reuse that timestamp, so allow more if you raise `retries`, `backoff` or `timeout`.
+- **Drop repeats by the body's `delivery_id`**, not by `X-Scout-Delivery`. The body is signed and the header is
+  not: someone replaying a request can change the header, but not the id in the body.
 
 ```python
-import hashlib, hmac
+import hashlib, hmac, json, time
+timestamp = request.headers["X-Scout-Timestamp"]  # body: the raw bytes of the request
 expected = "sha256=" + hmac.new(secret, timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
-ok = hmac.compare_digest(expected, request.headers["X-Scout-Signature"])
+ok = (
+    hmac.compare_digest(expected, request.headers["X-Scout-Signature"])
+    and abs(time.time() - int(timestamp)) <= 300
+    and json.loads(body)["delivery_id"] not in seen  # the ids you already took, kept at least as long as the window
+)
 ```
 
 ### Payload (`argus-scout.delivery`, schema version 1)
@@ -351,7 +362,7 @@ watching it. It uses mask's published agent contracts: HTTP `POST /push` by defa
 | `wait_ready` | `0` | Seconds to wait for a ready screen. `0` skips at once. |
 | `poll_interval` | `1` | Seconds between readiness checks while waiting |
 | `seed` | `0` | The idle layer's seed |
-| `token_env` | unset | Env var holding a bearer token, for a reverse proxy in front of mask. If it is set in the config but missing from the environment, nothing is sent. |
+| `token_env` | unset | Env var holding a bearer token, for a reverse proxy in front of mask. If it is set in the config but missing from the environment, nothing is sent and the delivery is recorded as a failure, as for a [webhook](#webhook): scout never pushes without the token you configured. |
 | `timeout` | `120` | Seconds the whole delivery may take. Mask answers a push when the speech ends. |
 | `transport` | `http` | `http` (`POST /push`) or `websocket` (the source socket; `url` stays `http(s)://` and the socket is `ws://` for `http`, `wss://` for `https`). See below. |
 | `cloned_voice_consented` | `false` | websocket only: your attestation that a cloned voice's owner consented. Mask displays that claim. Unset, cloned speech is skipped. See below. |
