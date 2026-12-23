@@ -25,6 +25,7 @@ from __future__ import annotations
 import math
 import re
 import re._constants as _sre  # re's own parser and opcodes, to vet a rule's regex (see check_pattern)
+import sys
 import threading
 import unicodedata
 from collections.abc import Iterable
@@ -99,26 +100,14 @@ def guardrail_block(rec: Recommendation) -> str | None:
 # splits its input O(n^2) ways, ``(a+){1,30}`` about as many ways as ``(a+)+``.
 _MAX_OUTER_REPEATS = 3
 
-_SAMPLE_CODES = (
-    ord("a"),
-    ord("A"),
-    ord("z"),
-    ord("Z"),
-    ord("0"),
-    ord("9"),
-    ord(" "),
-    ord("\t"),
-    ord("\n"),
-    ord("_"),
-    ord("-"),
-    ord("."),
-    ord("/"),
-    ord(":"),
-    ord("x"),
-    ord("?"),
-    0x00E9,  # é
-    0x03B1,  # α
-)
+# Code points every pair of first-character matchers is tried against, besides the ones the pair itself names
+# (:func:`_collect_codes`): Latin as far as IPA, where a rule's pattern nearly always lives, and one each of the kinds
+# a category or a negated class reaches beyond it (a Greek letter, a non-ASCII digit, a wide space, a line separator,
+# a CJK character, one outside the BMP, the last code point).
+_SAMPLE_CODES = (*range(0x250), 0x03B1, 0x0663, 0x2003, 0x2028, 0x4E2D, 0x1F600, sys.maxunicode)
+
+# A first-character matcher for an element this walker can't read (a backreference): it may match anything.
+_ANYTHING: tuple[Any, Any] = (None, None)
 
 
 def _matches_category(cat: Any, code: int) -> bool:
@@ -203,51 +192,39 @@ def _matcher_matches_code(op: Any, av: Any, code: int) -> bool:
     return False
 
 
+def _case_variants(code: int) -> set[int]:
+    """``code`` and every code point its character lowers, uppers or case-folds to. One character can become
+    several (``İ`` lowers to two, ``ß`` uppers to ``SS``); each is kept, since a candidate too many costs nothing."""
+    codes = {code}
+    for variant in (chr(code).lower(), chr(code).upper(), chr(code).casefold()):
+        codes.update(ord(ch) for ch in variant)
+    return codes
+
+
 def _collect_codes(op: Any, av: Any) -> set[int]:
-    codes: set[int] = set()
-    if op is _sre.LITERAL:
-        codes.add(av)
-        try:
-            ch = chr(av)
-            codes.add(ord(ch.lower()))
-            codes.add(ord(ch.upper()))
-        except (ValueError, OverflowError):
-            pass
-    elif op is _sre.NOT_LITERAL:
-        codes.add(av)
-        if av > 0:
-            codes.add(av - 1)
-        codes.add(av + 1)
+    """Code points worth trying against a first-character matcher: each literal and range it names (a range's ends
+    and middle), the code point on either side (where a negated class starts to match), and their case variants.
+    What a category matches comes from :data:`_SAMPLE_CODES`."""
+    spans: list[tuple[int, int]] = []
+    if op in (_sre.LITERAL, _sre.NOT_LITERAL):
+        spans.append((av, av))
     elif op is _sre.IN:
-        items = av
-        if items and items[0][0] is getattr(_sre, "NEGATE", None):
-            items = items[1:]
-        for in_op, in_av in items:
+        for in_op, in_av in av:
             if in_op is _sre.LITERAL:
-                codes.add(in_av)
-                try:
-                    ch = chr(in_av)
-                    codes.add(ord(ch.lower()))
-                    codes.add(ord(ch.upper()))
-                except (ValueError, OverflowError):
-                    pass
-            elif in_op is getattr(_sre, "RANGE", None):
-                low, high = in_av
-                codes.add(low)
-                codes.add(high)
-                try:
-                    codes.add(ord(chr(low).lower()))
-                    codes.add(ord(chr(high).lower()))
-                    codes.add(ord(chr(low).upper()))
-                    codes.add(ord(chr(high).upper()))
-                except (ValueError, OverflowError):
-                    pass
-                if high > low:
-                    codes.add((low + high) // 2)
+                spans.append((in_av, in_av))
+            elif in_op is _sre.RANGE:
+                spans.append((in_av[0], in_av[1]))
+    codes: set[int] = set()
+    for low, high in spans:
+        for code in (low - 1, low, (low + high) // 2, high, high + 1):
+            if 0 <= code <= sys.maxunicode:
+                codes |= _case_variants(code)
     return codes
 
 
 def _two_matchers_overlap(m1: tuple[Any, Any], m2: tuple[Any, Any]) -> bool:
+    if m1 is _ANYTHING or m2 is _ANYTHING:
+        return True
     op1, av1 = m1
     op2, av2 = m2
     if op1 is _sre.ANY and op2 is _sre.ANY:
@@ -262,7 +239,11 @@ def _two_matchers_overlap(m1: tuple[Any, Any], m2: tuple[Any, Any]) -> bool:
 
 
 def _first_matchers(items: Any) -> tuple[bool, list[tuple[Any, Any]]]:
-    """Return (can_match_empty, list_of_first_char_matchers)."""
+    """Return (can_match_empty, list_of_first_char_matchers).
+
+    An element this walker can't read (a backreference, whose text is whatever its group matched) counts both ways
+    at once: it may be empty, and it may start with anything (:data:`_ANYTHING`), so a branch that holds one overlaps
+    every other branch."""
     matchers: list[tuple[Any, Any]] = []
     can_be_empty = True
     for op, av in items:
@@ -313,6 +294,7 @@ def _first_matchers(items: Any) -> tuple[bool, list[tuple[Any, Any]]]:
             can_be_empty = False
             break
         else:
+            matchers.append(_ANYTHING)
             return True, matchers
     return can_be_empty, matchers
 
@@ -390,6 +372,8 @@ def check_pattern(pattern: str) -> str:
     A pattern ``re`` can parse but not compile (a look-behind of variable width), or refuses with something other
     than ``re.error`` (a repeat count or a nesting depth beyond its limits), is a :class:`ValueError` too: a rule
     is refused when it is loaded, never by raising on the first proposal it is matched against."""
+    if not isinstance(pattern, str):
+        raise ValueError(f"a pattern is text, not {type(pattern).__name__}")
     try:
         parsed = _sre_parse(pattern)
     except (re.error, OverflowError, RecursionError) as exc:

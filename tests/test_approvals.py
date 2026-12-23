@@ -181,6 +181,55 @@ def test_overlapping_alternation_inside_a_repeat_is_refused(standing, pattern):
 @pytest.mark.parametrize(
     "pattern",
     [
+        r"(?:\sp|[^ \t\n]p)*z",  # both branches start on a carriage return, which neither names
+        r"(?:[^\w\s\-./:?]p|.p)*z",  # ... on "!"
+        r"(?:\dp|[^0-9]p)*z",  # ... on a digit that isn't ASCII
+    ],
+    ids=["carriage-return", "punctuation", "non-ascii-digit"],
+)
+def test_alternation_that_overlaps_on_a_character_it_does_not_name_is_refused(pattern):
+    from argus_scout.approvals import check_pattern
+
+    with pytest.raises(ValueError, match="repeats a repeat"):
+        check_pattern(pattern)
+    with pytest.raises(ValueError, match="repeats a repeat"):
+        StandingApprovals().add_from(rec(), "analyzer", title_pattern=pattern)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    ["(?:İp|[a-c]q)*x", "(?:ßp|[a-c]q)*x", "(?:[ß-ü]p|[a-c]q)*x", "(?:[İ-ı]p|[a-c]q)*x"],
+    ids=["dotted-capital-i", "sharp-s", "range-from-sharp-s", "range-from-dotted-i"],
+)
+def test_a_letter_whose_case_change_is_two_characters_is_vetted_not_a_crash(standing, pattern):
+    """``İ`` lowers to two characters and ``ß`` uppers to ``SS``: the overlap check reads each, and the rule loads."""
+    from argus_scout.approvals import check_pattern
+
+    assert check_pattern(pattern) == pattern
+    approvals = standing(f"rules:\n  - id: wide\n    analyzer: power\n    title_pattern: '{pattern}'\n")
+    assert [rule.title_pattern for rule in approvals.rules()] == [pattern]
+
+
+def test_a_backreference_in_a_branch_overlaps_the_other_branches():
+    """``\\1`` is whatever its group matched, here the ``a`` the second branch starts with."""
+    from argus_scout.approvals import check_pattern
+
+    with pytest.raises(ValueError, match="repeats a repeat"):
+        check_pattern(r"(a)(?:(\1)p|ap)*z")
+    assert check_pattern(r"(a)(?:(\1)p|bq)") == r"(a)(?:(\1)p|bq)"  # not under a repeat: nothing to refuse
+
+
+@pytest.mark.parametrize("pattern", [5, None, ["a"], b"a"], ids=["int", "none", "list", "bytes"])
+def test_a_pattern_that_is_not_text_is_a_value_error(pattern):
+    from argus_scout.approvals import check_pattern
+
+    with pytest.raises(ValueError, match="text"):
+        check_pattern(pattern)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
         "(defer|shift).*off-?peak",
         "(defer|shift)+",
         "fan curve",
