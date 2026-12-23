@@ -127,6 +127,13 @@ def test_iris_override_scrapes_and_probes_the_directory(config, compose):
     assert re.search(pattern, '{"service":"argus-lens","status":"ok","checks":{}}')
     assert re.search(pattern, '{"status": "ok"}')
     assert not re.search(pattern, '{"status":"degraded","checks":{"store":{"ok":false}}}')
+    # A nested "status": "ok" inside checks or extra fields must never satisfy the probe on a degraded service.
+    assert not re.search(pattern, '{"service":"argus-lens","status":"degraded","checks":{"dep":{"status":"ok"}}}')
+    assert not re.search(
+        pattern,
+        '{"status":"degraded","checks":{"dep":{"ok":false,"detail":"upstream \\"status\\": \\"ok\\""}}}',
+    )
+    assert pattern in (ROOT / "docs" / "suite.md").read_text()
 
     override = yaml.safe_load((QUICKSTART / "compose.iris.yaml").read_text())
     base_mount = next(v for v in compose["services"]["prometheus"]["volumes"] if "prometheus.yml" in v)
