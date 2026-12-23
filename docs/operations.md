@@ -104,7 +104,8 @@ beside the store is imported once and renamed.
    it (`services.echo_url` became `services.echo.url`, for one). Fix, check again.
 4. Restart. The store migrates on open.
 
-Read the release notes for anything that changes behaviour.
+Read the [changelog](https://github.com/smk762/argus-scout/blob/dev/CHANGELOG.md) first: anything that can break a
+working setup is marked **Breaking**.
 
 ## Troubleshooting
 

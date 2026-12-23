@@ -1,14 +1,18 @@
-"""Every Python a workflow tests or installs on must satisfy the package's ``requires-python``."""
+"""The workflows test Pythons the package supports, and a release tag gets a GitHub Release from CHANGELOG.md."""
 
 from __future__ import annotations
 
 import json
+import re
+import subprocess
 import tomllib
+from datetime import date
 from pathlib import Path
 
 import pytest
 import yaml
 from packaging.specifiers import SpecifierSet
+from packaging.version import Version
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
@@ -48,3 +52,46 @@ def test_workflow_pythons_satisfy_requires_python(workflow: Path) -> None:
     literal = [v for v in versions if "${{" not in v]
     bad = [v for v in literal if not spec.contains(v)]
     assert not bad, f"{workflow.name} uses Python {bad}, outside requires-python {spec}"
+
+
+def _release_jobs() -> dict:
+    return yaml.safe_load((ROOT / ".github" / "workflows" / "release.yml").read_text())["jobs"]
+
+
+def test_a_tag_gets_a_github_release_after_pypi() -> None:
+    """0.1.0 to 0.3.0 were tagged and published with no GitHub Release: release.yml had no job for one."""
+    job = _release_jobs()["github-release"]
+    assert job["needs"] == "publish-pypi"
+    # publish-pypi runs even if the TestPyPI rehearsal failed; the implicit success() would skip this job then.
+    assert job["if"] == "!cancelled() && needs.publish-pypi.result == 'success'"
+    assert job["permissions"] == {"contents": "write"}  # write on this job only; the workflow stays read
+    run = "\n".join(step.get("run", "") for step in job["steps"])
+    assert "CHANGELOG.md" in run and "gh release create" in run and "gh release edit" in run
+
+
+def _release_notes(changelog: str, version: str) -> str:
+    """The workflow's awk extraction of one version's section, run on *changelog*."""
+    [step] = [s for s in _release_jobs()["github-release"]["steps"] if "awk" in s.get("run", "")]
+    awk = next(line for line in step["run"].splitlines() if "awk" in line).strip().removesuffix("\\").strip()
+    program = awk.split("'")[1]
+    return subprocess.run(
+        ["awk", "-v", f"head=## [{version}]", program], input=changelog, capture_output=True, text=True, check=True
+    ).stdout
+
+
+def test_release_notes_are_the_versions_changelog_section() -> None:
+    changelog = "# Changelog\n\n## [Unreleased]\n\n## [1.2.0] - 2026-01-02\n\n- New thing\n\n## [1.1.0]\n\n- Old\n"
+    assert _release_notes(changelog, "1.2.0").strip() == "- New thing"
+    assert _release_notes(changelog, "9.9.9").strip() == ""  # no section: the job fails rather than publish nothing
+
+
+def test_changelog_sections_are_dated_newest_first_and_never_empty() -> None:
+    changelog = (ROOT / "CHANGELOG.md").read_text()
+    unreleased, *released = re.findall(r"^## .*$", changelog, flags=re.MULTILINE)
+    assert unreleased == "## [Unreleased]"
+    found = [re.fullmatch(r"## \[(\d+\.\d+\.\d+)\] - (\d{4}-\d{2}-\d{2})", heading) for heading in released]
+    assert all(found), f"not '## [X.Y.Z] - YYYY-MM-DD': {released}"
+    order = [(date.fromisoformat(m[2]), Version(m[1])) for m in found if m]
+    assert order == sorted(order, reverse=True)
+    for _, version in order:
+        assert _release_notes(changelog, str(version)).strip(), f"the {version} section is empty"
