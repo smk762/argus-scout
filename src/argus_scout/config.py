@@ -35,6 +35,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 from argus_cortex import settings
 from argus_cortex.fs import PathRefused, safe_join
+from argus_cortex.net import plaintext_credential_host
 from argus_cortex.peers import peer_env, peer_url
 from pydantic import (
     AfterValidator,
@@ -710,6 +711,11 @@ class EchoConfig(_Section):
     speed: float | None = Field(default=None, gt=0, le=4)
     """Speaking rate (``1.0`` is normal). Part of the shared request, but reserved: no engine applies it yet, so it
     is sent only when set and changes nothing today."""
+    token_env: EnvName | None = None
+    """Env var holding an argus-echo consumer's token (one of its ``ECHO_CLONE_TOKENS``), sent as a bearer with each
+    synthesis. An engine speaks in an owned clone only for the consumer that made it, so this is that consumer's token.
+    Requires ``https``, ``http`` to loopback, or a host listed in ``ARGUS_PLAIN_HTTP_KEY_HOSTS``. Unset: no
+    Authorization header."""
     extra: Annotated[dict[str, Any], NullAsEmptyDict] = Field(default_factory=dict)
     """Engine-specific request fields, passed through (Miso: ``temperature``, ``topk``)."""
     format: Literal["pcm_s16le", "wav"] = "pcm_s16le"
@@ -736,6 +742,16 @@ class EchoConfig(_Section):
         if shadowed:
             raise ValueError(f"set {', '.join(shadowed)} as its own key, not under extra")
         return value
+
+    @model_validator(mode="after")
+    def _token_needs_tls_or_loopback(self) -> EchoConfig:
+        # A bearer token on plain http to a non-loopback host crosses the network in cleartext.
+        if self.token_env and (where := plaintext_credential_host(self.url)):
+            raise ValueError(
+                f"token_env requires https (or http to loopback); {where} is plain http: use https, or list the host in "
+                "ARGUS_PLAIN_HTTP_KEY_HOSTS"
+            )
+        return self
 
 
 class ServicesConfig(_Section):
@@ -885,6 +901,8 @@ class ScoutConfig(_Section):
             names += [getattr(channel, "token_env", None), getattr(channel, "secret_env", None)]
         if self.services.llm:
             names.append(self.services.llm.api_key_env)
+        if self.services.echo:
+            names.append(self.services.echo.token_env)
         return list(dict.fromkeys(n for n in names if n))
 
 

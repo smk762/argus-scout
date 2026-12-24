@@ -161,6 +161,7 @@ services:
   # echo:
   #   url: http://echo:8000                  # an engine's root: Miso, XTTS-v2 or Qwen3-TTS
   #   voice_clone_id: <CLONE_ID>             # a stored clone; or speaker: <SPEAKER> (a built-in one)
+  #   token_env: SCOUT_ECHO_TOKEN            # the token of the echo consumer that made the clone, if it has an owner
   #   language: en
   #   format: pcm_s16le                      # what voice channels get: pcm_s16le or wav
   #   timeout: 60                            # seconds per synthesis with the model loaded

@@ -102,6 +102,40 @@ def message(text="Good morning. All quiet.") -> Delivery:
 # --- the contract ---------------------------------------------------------------------------------------------
 
 
+async def test_the_consumer_token_goes_on_the_synthesis_and_nowhere_else():
+    cfg = EchoConfig(url="https://echo:8000", voice_clone_id="narrator", token_env="SCOUT_ECHO_TOKEN")
+    echo = Echo()
+    await EchoSynthesiser(cfg, environ={"SCOUT_ECHO_TOKEN": "s3cret"}, fetcher=echo.fetcher()).synthesise(
+        "Hi.", message()
+    )
+    assert [(r.url.path, r.headers.get("authorization")) for r in echo.requests] == [
+        ("/health", None),
+        ("/synthesise/stream", "Bearer s3cret"),
+    ]
+    echo = Echo()
+    await synth(echo).synthesise("Hi.", message())  # no token_env
+    assert all("authorization" not in r.headers for r in echo.requests)
+
+
+async def test_a_named_token_that_is_not_set_sends_nothing():
+    cfg = EchoConfig(url="https://echo:8000", token_env="SCOUT_ECHO_TOKEN")
+    echo = Echo()
+    with pytest.raises(SynthesisError, match="SCOUT_ECHO_TOKEN is not set") as err:
+        await EchoSynthesiser(cfg, environ={}, fetcher=echo.fetcher()).synthesise("Hi.", message())
+    assert not err.value.permanent  # it is retried once the variable is set
+    assert echo.requests == []
+
+
+def test_the_token_needs_https_loopback_or_a_listed_host(monkeypatch):
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    with pytest.raises(ValueError, match="echo:8000 is plain http"):
+        EchoConfig(url="http://echo:8000", token_env="SCOUT_ECHO_TOKEN")
+    for url in ("https://echo:8000", "http://127.0.0.1:8141"):
+        EchoConfig(url=url, token_env="SCOUT_ECHO_TOKEN")
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "echo:8000")
+    EchoConfig(url="http://echo:8000", token_env="SCOUT_ECHO_TOKEN")
+
+
 async def test_request_and_response_follow_the_contract():
     echo = Echo()
     audio = await synth(echo).synthesise("Good morning.", message())

@@ -722,10 +722,11 @@ def test_channel_config():
         {
             "channels": [
                 {"kind": "webhook", "name": "w", "url": "https://h.example", "token_env": "A", "secret_env": "B"}
-            ]
+            ],
+            "services": {"echo": {"url": "https://echo.example", "token_env": "C"}},
         }
     )
-    assert config.secret_env_names() == ["SCOUT_API_TOKEN", "A", "B"]
+    assert config.secret_env_names() == ["SCOUT_API_TOKEN", "A", "B", "C"]
     assert parse_config({"channels": None}).channels == []
 
 

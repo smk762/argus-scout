@@ -13,6 +13,9 @@ workflow's GitHub Release takes its notes from that section and fails without on
 ## [Unreleased]
 
 ### Added
+- `services.echo.token_env`: the argus-echo consumer token sent with each synthesis. After 0.4.0, echo
+  speaks in a clone that has an owner only for that owner. If `voice_clone_id` names such a clone, set
+  this before you upgrade echo, or scout's speech is refused.
 - A release tag creates its GitHub Release once the version is on PyPI, with that version's section of this file as
   the notes and the wheel and sdist attached (#95).
 - This changelog, with a section for every release so far (#96).
