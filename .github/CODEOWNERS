@@ -1,0 +1,8 @@
+# Protects what steers CI, releases and agents here: the workflows and this file, the agent instructions,
+# and the list of what enforces each rule. A change to any of them asks its owner for review.
+/.github/ @smk762
+/.github/CODEOWNERS @smk762
+/CLAUDE.md @smk762
+/AGENTS.md @smk762
+/INVARIANTS.md @smk762
+/.cursor/rules/ @smk762
