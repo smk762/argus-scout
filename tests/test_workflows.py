@@ -75,7 +75,11 @@ def _release_notes(changelog: str, version: str) -> str:
     awk = next(line for line in step["run"].splitlines() if "awk" in line).strip().removesuffix("\\").strip()
     program = awk.split("'")[1]
     return subprocess.run(
-        ["awk", "-v", f"head=## [{version}]", program], input=changelog, capture_output=True, text=True, check=True
+        ["awk", "-v", f"head=## [{version}]", program],
+        input=changelog,
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout
 
 
@@ -97,3 +101,12 @@ def test_changelog_sections_are_dated_newest_first_and_never_empty() -> None:
     assert order == sorted(order, reverse=True)
     for version in (m[1] for m in found if m):  # as written: Version would turn 0.4.0-rc.1 into 0.4.0rc1
         assert _release_notes(changelog, version).strip(), f"the {version} section is empty"
+
+
+def test_patch_releases_with_breaking_changes_explain_patch_release() -> None:
+    """0.1.2 and 0.1.3 shipped breaking changes as patches; their sections must document why."""
+    changelog = (ROOT / "CHANGELOG.md").read_text()
+    for version in ("0.1.2", "0.1.3"):
+        notes = _release_notes(changelog, version)
+        assert "Breaking" in notes, f"{version} must label breaking changes"
+        assert "patch release" in notes, f"{version} must explain why breaking changes were in a patch release"
