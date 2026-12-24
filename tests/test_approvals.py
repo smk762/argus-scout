@@ -249,6 +249,35 @@ def test_ordinary_and_possessive_patterns_are_allowed(pattern):
     assert check_pattern(pattern) == pattern
 
 
+def test_a_pattern_the_shape_check_allows_cannot_stall_matching(standing):
+    """Overlapping quantified atoms are not a nested repeat, so the loader allows them, and ``re.search``
+    backtracks for seconds on a title of the same length. The analysis path matches under a time budget and
+    does not approve when a search overruns."""
+    import time
+
+    n = 28
+    pattern = "a?" * n + "a" * n
+    approvals = standing(
+        "rules:\n"
+        "  - id: warm\n"
+        "    analyzer: power\n"
+        "    title_pattern: warm\n"
+        "  - id: slow\n"
+        "    analyzer: power\n"
+        "    max_impact: medium\n"
+        "    min_confidence: low\n"
+        f"    title_pattern: '{pattern}'\n"
+    )
+    assert any(rule.rule_id == "slow" and rule.title_pattern == pattern for rule in approvals.rules())
+    # Start the search worker here, so the timed call measures the budget, not process startup.
+    assert approvals.apply(rec(title="warm")) is not None
+    proposal = rec(title="a" * n, impact="low", conf="high")
+    started = time.monotonic()
+    assert approvals.apply(proposal) is None
+    assert time.monotonic() - started < 1.5
+    assert proposal.status == Status.PROPOSED
+
+
 STORED = {"rule_id": "api-1", "scope": "analyzer", "analyzer": "power", "origin": "api"}
 
 

@@ -240,8 +240,12 @@ matching proposal to `approved` and records the rule's id. It matches on `analyz
 `*`), optional `title_pattern` and `action_pattern` regexes, `max_impact` (`low` default, or `medium`) and
 `min_confidence` (`medium` default). `scope: until` with `expires_at` makes a rule temporary. A rule must name an
 analyzer (`*` included) or a pattern: a rule with neither, such as one whose keys are misspelt, is refused rather
-than read as "approve every low-impact proposal". A pattern that repeats a repeat (`(a+)+`, `(\w+\s?)*`) is
-refused too: it runs on every proposal, and can backtrack for exponential time.
+than read as "approve every low-impact proposal". A pattern that repeats a repeat (`(a+)+`, `(\w+\s?)*`), or an
+alternation with overlapping branches inside one (`(a|aa)+`), is refused when the rule is loaded. That refusal is a
+shape heuristic, not a guarantee: other forms, such as overlapping quantified groups, still load and run on every
+proposal. Matching is what is bounded. Each search runs under a time budget (`pattern_search`); one that overruns is
+abandoned and does not match, so a rule cannot stall the analysis cycle. The budget limits runtime cost. It is not
+a complete ReDoS check.
 
 Two guardrails no rule can override, both enforced by tests:
 
