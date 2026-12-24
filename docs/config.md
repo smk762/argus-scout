@@ -420,6 +420,7 @@ argus-echo, the speech server voice channels play from. See `argus_scout.channel
 | `voice_description` | text or null | `null` |  | Qwen3-TTS only: a designed voice, described in words. Other engines ignore it. |
 | `emotion` | text or null | `null` |  | Qwen3-TTS only. Other engines ignore it. |
 | `speed` | number or null | `null` | > 0, <= 4 | Speaking rate (`1.0` is normal). Part of the shared request, but reserved: no engine applies it yet, so it is sent only when set and changes nothing today. |
+| `token_env` | env var name or null | `null` |  | Env var holding an argus-echo consumer's token (one of its `ECHO_CLONE_TOKENS`), sent as a bearer with each synthesis. An engine speaks in an owned clone only for the consumer that made it, so this is that consumer's token. Requires `https`, `http` to loopback, or a host listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS`. Unset: no Authorization header. |
 | `extra` | map of text to any | `{}` |  | Engine-specific request fields, passed through (Miso: `temperature`, `topk`). |
 | `format` | `pcm_s16le` \| `wav` | `pcm_s16le` |  | The audio handed to voice channels: raw 16-bit little-endian PCM, or the same in a WAV container. |
 | `timeout` | number | `60.0` | > 0, <= 600 | Seconds one synthesis may take, model warm. |

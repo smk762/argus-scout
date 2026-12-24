@@ -73,6 +73,7 @@ services:
     voice_clone_id: <CLONE_ID>     # a stored clone; or speaker: <SPEAKER> for a built-in one
     language: en
     format: pcm_s16le              # what voice channels receive: pcm_s16le or wav
+    token_env: SCOUT_ECHO_TOKEN    # optional: the token of the echo consumer that made the clone
 ```
 
 | Key | Default | Meaning |
@@ -84,6 +85,7 @@ services:
 | `language` | `en` | ISO code. Miso speaks English only. |
 | `instruction`, `voice_description`, `emotion` | unset | Qwen3-TTS only; other engines ignore them |
 | `speed` | unset | Speaking rate (`1.0` is normal, up to `4`). Reserved by echo's contract: no engine applies it yet. |
+| `token_env` | unset | Env var holding an echo consumer's token, sent as `Authorization: Bearer <token>` with each synthesis. See below. |
 | `extra` | `{}` | Engine-specific request fields, passed through (Miso: `temperature`, `topk`). A shared field (any key above that goes in the request) is refused here: set it as its own key. |
 | `format` | `pcm_s16le` | The audio voice channels receive: raw 16-bit little-endian PCM, or the same in a WAV container |
 | `timeout` | `60` | Seconds one synthesis may take with the model loaded |
@@ -105,6 +107,13 @@ services:
 
 A `url` in `scout.yaml` always wins. With neither a `url` nor the variable, or with a value that isn't an absolute
 http(s) URL, `check config` fails and names the variable. Miso has no suite-wide name: give its `url`.
+
+**A clone with an owner.** Echo speaks in a clone only for the consumer that made it (the name before the colon in
+echo's `ECHO_CLONE_TOKENS`); anyone else gets `422 Voice clone not found`. Scout makes no clones, so put the token of the
+consumer that did in the variable `token_env` names. A clone made before owners existed has none, and needs no token.
+The token is never sent over plain http unless the engine is on loopback or its host is listed in
+`ARGUS_PLAIN_HTTP_KEY_HOSTS`: otherwise `check config` fails. If the variable isn't set, nothing is sent and the
+failure is recorded.
 
 **Breaking change:** `services.echo_url` was replaced by `services.echo.url`. A config that still has
 `echo_url` is refused with a message saying so.

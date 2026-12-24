@@ -8,6 +8,7 @@
         voice_clone_id: <CLONE_ID>     # or speaker: <SPEAKER>; neither means the engine's default
         language: en
         format: pcm_s16le              # what voice channels get: pcm_s16le, or wav
+        token_env: SCOUT_ECHO_TOKEN    # optional: the token of the echo consumer that made the clone
 
 **The contract.** argus-echo's engines share one HTTP contract (``argus_echo.contract`` and echo's
 ``docs/api.md``), which this module follows exactly. It is re-implemented here rather than imported: it is a
@@ -36,6 +37,10 @@ the model, and a lease held here as well would block it (see :mod:`argus_scout.l
 every voice channel in play while text goes out regardless; ``permanent`` is set only for a refusal that
 retrying can't fix.
 
+**Owned clones.** An engine speaks in a clone that has an owner only for the consumer that made it, and tells anyone
+else there is no such clone (a permanent ``422``). ``token_env`` names the variable holding that consumer's token. It
+goes on the synthesis only, never on ``/health``; named but unset, nothing is sent.
+
 **Cloned voices.** Echo's contract carries no clone flag (not in ``/health``, the stream headers or the
 ``/synthesise`` reply), so scout decides from its own request: speech made with a ``voice_clone_id`` is
 ``SpeechAudio(cloned=True)``. A built-in ``speaker`` or a designed ``voice_description`` is synthetic. Channels
@@ -55,7 +60,7 @@ import json
 import math
 import sys
 import wave
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, MutableMapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -66,7 +71,7 @@ from pydantic import ValidationError
 
 import argus_scout
 from argus_scout.channels.base import Delivery, SpeechAudio, SynthesisError
-from argus_scout.config import EchoConfig
+from argus_scout.config import EchoConfig, resolve_secret
 from argus_scout.hosts import allow_host
 
 log = structlog.get_logger(__name__)
@@ -194,8 +199,15 @@ def _error_detail(reply: Reply) -> str:
 class EchoSynthesiser:
     """Text to speech through one argus-echo engine. See the module docs for the contract and the failures."""
 
-    def __init__(self, config: EchoConfig, *, fetcher: Fetcher | None = None) -> None:
+    def __init__(
+        self,
+        config: EchoConfig,
+        *,
+        environ: MutableMapping[str, str] | None = None,
+        fetcher: Fetcher | None = None,
+    ) -> None:
         self.config = config
+        self.environ = environ
         self.fetcher = fetcher
         self._allow = [allow_host(config.url)]
         self._headers = {"User-Agent": f"argus-scout/{argus_scout.__version__}"}
@@ -211,6 +223,14 @@ class EchoSynthesiser:
 
     def _host(self) -> str:
         return self._allow[0]
+
+    def _auth(self) -> dict[str, str]:
+        if not self.config.token_env:
+            return {}
+        token = resolve_secret(self.config.token_env, self.environ)
+        if token is None:
+            raise SynthesisError(f"argus-echo: {self.config.token_env} is not set, so nothing was sent")
+        return {"Authorization": f"Bearer {token.get_secret_value()}"}
 
     async def _fetch(self, path: str, **kw: Any) -> Reply:
         return await (self.fetcher or afetch)(self.config.url + path, allow_hosts=self._allow, max_redirects=0, **kw)
@@ -243,6 +263,7 @@ class EchoSynthesiser:
         if not text.strip():
             return None
         cfg = self.config
+        auth = self._auth()
         state = await self.readiness()
         timeout = cfg.timeout if state == "warm" else cfg.load_timeout
         body = json.dumps(build_request(cfg, text)).encode()
@@ -251,7 +272,7 @@ class EchoSynthesiser:
                 STREAM_PATH,
                 method="POST",
                 content=body,
-                headers={**self._headers, "Content-Type": "application/json"},
+                headers={**self._headers, **auth, "Content-Type": "application/json"},
                 timeout=timeout,
                 deadline=timeout,
                 max_bytes=self.max_bytes,
