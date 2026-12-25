@@ -114,6 +114,24 @@ def test_changelog_sections_are_dated_newest_first_and_never_empty() -> None:
         assert _release_notes(changelog, version).strip(), f"the {version} section is empty"
 
 
+def _unreleased_section(changelog: str, heading: str) -> str:
+    unreleased = changelog.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
+    if heading not in unreleased:
+        return ""
+    rest = unreleased.split(heading, 1)[1]
+    return rest.split("\n### ", 1)[0]
+
+
+def test_pattern_worker_pickle_removal_is_listed_under_security() -> None:
+    """Replacing pickle on the standing-rule worker is a deserialization-safety change, so operators scanning
+    Security for upgrade risk must see it there."""
+    changelog = (ROOT / "CHANGELOG.md").read_text()
+    security = _unreleased_section(changelog, "### Security")
+    fixed = _unreleased_section(changelog, "### Fixed")
+    assert "pickle" in security and "JSON" in security
+    assert "pickle" not in fixed
+
+
 def test_patch_releases_with_breaking_changes_explain_patch_release() -> None:
     """0.1.2 and 0.1.3 shipped breaking changes as patches; their sections must document why."""
     changelog = (ROOT / "CHANGELOG.md").read_text()
