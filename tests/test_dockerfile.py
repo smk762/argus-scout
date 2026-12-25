@@ -103,11 +103,13 @@ def test_image_command_targets_exist(monkeypatch):
 def test_image_config_env_matches_the_serve_option():
     env = " ".join(_instructions()["ENV"])
     assert "SCOUT_CONFIG=/config/scout.yaml" in env
+    # The new name wins, so as the image's default it would override a deployment that still sets the old one.
+    assert "ARGUS_SCOUT_CONFIG" not in env
     from argus_scout.cli import app
 
     serve = typer.main.get_command(app).commands["serve"]  # type: ignore[attr-defined]
     [option] = [p for p in serve.params if p.name == "config_path"]
-    assert option.envvar == "SCOUT_CONFIG"
+    assert option.envvar == ["ARGUS_SCOUT_CONFIG", "SCOUT_CONFIG"]
 
 
 def _image_extras() -> set[str]:

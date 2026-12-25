@@ -10,7 +10,7 @@ argus-scout serve --config scout.yaml            # the scheduler and the HTTP AP
 docker run -v ./config:/config -p 127.0.0.1:8400:8400 ghcr.io/smk762/argus-scout
 ```
 
-The image runs `argus-scout serve --host 0.0.0.0 --port 8400` with `SCOUT_CONFIG=/config/scout.yaml`: mount your
+The image runs `argus-scout serve --host 0.0.0.0 --port 8400` with the config file `/config/scout.yaml` (set `ARGUS_SCOUT_CONFIG` to use another): mount your
 config directory at `/config`, and the default store lands beside `scout.yaml`. The process is user `scout`
 (uid 1000), so that directory must be writable by uid 1000; `docker run --user $(id -u):$(id -g)` writes the
 store as you instead. Off loopback inside the container, so publish the port on loopback or set

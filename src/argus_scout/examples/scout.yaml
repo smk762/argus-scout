@@ -35,7 +35,7 @@ sources:
   # token this source must send; leave it out to use the server-wide token.
   # - kind: webhook
   #   name: ci
-  #   token_env: SCOUT_CI_TOKEN
+  #   token_env: ARGUS_SCOUT_CI_TOKEN
   #
   # Scout polls a JSON endpoint and maps its fields onto status events.
   # items is the dotted path to the list in the response (leave it out if the
@@ -52,7 +52,7 @@ sources:
   #   # id: [labels.alertname, labels.instance]  # what identifies an item when it has no event_id
   #   # resolve_missing: true     # close events a successful poll no longer lists (the default)
   #   auth_header: Authorization
-  #   auth_env: SCOUT_BACKUPS_AUTH  # value sent in auth_header, e.g. "Bearer ..."
+  #   auth_env: ARGUS_SCOUT_BACKUPS_AUTH  # value sent in auth_header, e.g. "Bearer ..."
   #
   # The Argus suite's health and versions, read from Prometheus (services.prometheus_url):
   # up, a blackbox /health probe and argus_build_info for every series with an argus_peer
@@ -87,8 +87,8 @@ channels:
   # - kind: webhook
   #   name: chat
   #   url: https://<HOOK_HOST>/scout
-  #   token_env: SCOUT_CHAT_TOKEN     # optional: sent as a bearer token
-  #   secret_env: SCOUT_CHAT_SECRET   # optional: HMAC-SHA256 key for X-Scout-Signature
+  #   token_env: ARGUS_SCOUT_CHAT_TOKEN  # optional: sent as a bearer token
+  #   secret_env: ARGUS_SCOUT_CHAT_SECRET  # optional: HMAC-SHA256 key for X-Scout-Signature
   #   retries: 2
   #   backoff: 1.0
   #   min_severity: warning           # only reports with something at warning or worst in them
@@ -113,7 +113,7 @@ channels:
   #   url: http://mask:8000
   #   face: <FACE_ID>
   #   wait_ready: 0
-  #   token_env: SCOUT_MASK_TOKEN    # optional: for a proxy in front of mask
+  #   token_env: ARGUS_SCOUT_MASK_TOKEN  # optional: for a proxy in front of mask
   #   transport: http                # or websocket: mask's source socket, which can show a cloned voice
   #                                  # with mask's disclosure label
   #   cloned_voice_consented: false  # websocket only: true attests the clone's owner consented, and every
@@ -144,7 +144,7 @@ services:
   #   backend: ollama                        # ollama (/api/chat) or openai (any OpenAI-compatible API)
   #   base_url: http://ollama:11434          # for openai, include the prefix: http://llm:8000/v1
   #   model: <MODEL>
-  #   api_key_env: SCOUT_LLM_API_KEY         # hosted backends only
+  #   api_key_env: ARGUS_SCOUT_LLM_API_KEY   # hosted backends only
   #   timeout: 120                           # seconds per call
   #   max_tokens: 400                        # most tokens one report may generate; unset: 800 briefings, 400 status
   #   context_tokens: 3072                   # the model's context window; prompts are cut to fit
@@ -161,7 +161,7 @@ services:
   # echo:
   #   url: http://echo:8000                  # an engine's root: Miso, XTTS-v2 or Qwen3-TTS
   #   voice_clone_id: <CLONE_ID>             # a stored clone; or speaker: <SPEAKER> (a built-in one)
-  #   token_env: SCOUT_ECHO_TOKEN            # the token of the echo consumer that made the clone, if it has an owner
+  #   token_env: ARGUS_SCOUT_ECHO_TOKEN      # the token of the echo consumer that made the clone, if it has an owner
   #   language: en
   #   format: pcm_s16le                      # what voice channels get: pcm_s16le or wav
   #   timeout: 60                            # seconds per synthesis with the model loaded
@@ -189,5 +189,5 @@ server:
   read_only: true                 # refuse every state-changing route; turn off once the token is set
   allowed_origins: []             # browser origins on another host trusted for writes
   trusted_hosts: []               # names scout is reached by (scout.lan); IPs and localhost need none
-  token_env: SCOUT_API_TOKEN      # bearer token for write routes (unset: writes are closed)
+  token_env: ARGUS_SCOUT_API_TOKEN  # bearer token for write routes (unset: writes are closed)
   read_auth: false                # also require the token on /api/* reads and /wall

@@ -8,7 +8,7 @@
         voice_clone_id: <CLONE_ID>     # or speaker: <SPEAKER>; neither means the engine's default
         language: en
         format: pcm_s16le              # what voice channels get: pcm_s16le, or wav
-        token_env: SCOUT_ECHO_TOKEN    # optional: the token of the echo consumer that made the clone
+        token_env: ARGUS_SCOUT_ECHO_TOKEN  # optional: the token of the echo consumer that made the clone
 
 **The contract.** argus-echo's engines share one HTTP contract (``argus_echo.contract`` and echo's
 ``docs/api.md``), which this module follows exactly. It is re-implemented here rather than imported: it is a

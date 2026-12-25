@@ -46,7 +46,7 @@ def test_check_config_passes():
 
 def test_config_is_safe_and_delivers_text(config):
     assert config.server.read_only, "writes stay off until the operator sets a token"
-    assert config.server.token_env == "SCOUT_API_TOKEN"
+    assert config.server.token_env == "ARGUS_SCOUT_API_TOKEN"
     text = [c for c in config.channels if isinstance(c, TextChannel)]
     assert text and text[0].enabled and text[0].dir == CONFIG.parent
     for name in COPIED:

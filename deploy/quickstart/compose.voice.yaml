@@ -13,7 +13,8 @@
 services:
   scout:
     environment:
-      SCOUT_CONFIG: /config/scout.voice.yaml
+      ARGUS_SCOUT_CONFIG: /config/scout.voice.yaml
+      SCOUT_CONFIG: /config/scout.voice.yaml   # the old name, for a SCOUT_IMAGE of 0.3.0 or older, which reads only this
       ARGUS_XTTS_URL: ${ARGUS_XTTS_URL:-}    # suite-wide peer URLs, read by scout.voice.yaml
       ARGUS_MASK_URL: ${ARGUS_MASK_URL:-}
 

@@ -222,7 +222,7 @@ def test_not_fixed_raises_nothing_itself_the_rules_hits_do(store, clock):
 
 @pytest.fixture(autouse=True)
 def tokens(monkeypatch):
-    monkeypatch.setenv("SCOUT_API_TOKEN", TOKEN)
+    monkeypatch.setenv("ARGUS_SCOUT_API_TOKEN", TOKEN)
 
 
 def approved(store) -> Recommendation:

@@ -326,23 +326,25 @@ def test_the_simulator_sees_only_its_tariff_directory_and_runs_unprivileged(tmp_
     assert target.stat().st_mode & 0o7777 == 0o1777
 
 
-def _demo_api_script(tmp_path: Path, curl: str) -> str:
+def _demo_api_script(tmp_path: Path, curl: str, variable: str = "ARGUS_SCOUT_API_TOKEN") -> str:
     """demo.sh's own ``token`` and ``api``, with ``curl`` defined as given and a token in a scratch .env."""
     text = (DEMO / "demo.sh").read_text()
     token = re.search(r"^token\(\) \{.*\}$", text, re.M)
     assert token, "no token() in demo.sh"
-    (tmp_path / ".env").write_text("ANTHROPIC_API_KEY=unused\nSCOUT_API_TOKEN=s3cret-token\n")
+    (tmp_path / ".env").write_text(f"ANTHROPIC_API_KEY=unused\n{variable}=s3cret-token\n")
     api = re.search(r"^api\(\) \{.*?^\}\n", text, re.S | re.M)  # its opening line carries a usage comment
     assert api, "no api() in demo.sh"
     return f'set -euo pipefail\nENV_FILE="{tmp_path}/.env"\n{token.group(0)}\n{api.group(0)}{curl}\n'
 
 
-def test_demo_api_keeps_the_token_out_of_curls_arguments(tmp_path):
+@pytest.mark.parametrize("variable", ["ARGUS_SCOUT_API_TOKEN", "SCOUT_API_TOKEN"])
+def test_demo_api_keeps_the_token_out_of_curls_arguments(tmp_path, variable):
     """Another local user can read a process's arguments (``ps``, ``/proc/<pid>/cmdline``), and the token approves
     recommendations: it goes to curl on stdin."""
     curl = f'curl() {{ printf "%s\\n" "$@" >"{tmp_path}/argv"; cat >"{tmp_path}/stdin"; }}'
     script = (
-        _demo_api_script(tmp_path, curl) + 'SCOUT=http://scout.test\napi POST /api/reports \'{"kind": "status"}\'\n'
+        _demo_api_script(tmp_path, curl, variable)
+        + 'SCOUT=http://scout.test\napi POST /api/reports \'{"kind": "status"}\'\n'
     )
     subprocess.run(["bash", "-c", script], check=True)
     argv = (tmp_path / "argv").read_text().splitlines()
@@ -420,7 +422,7 @@ def test_demo_is_published_on_loopback_only_and_writes_need_a_token():
     to reach it, so what keeps it to this machine is compose publishing that port on 127.0.0.1. Writes are on, so
     they need the token (the guards that enforce it are tested in tests/test_api_guards.py)."""
     config = load_config(CONFIG / "scout.yaml", load_env=False)
-    assert config.server.token_env == "SCOUT_API_TOKEN" and not config.server.read_only
+    assert config.server.token_env == "ARGUS_SCOUT_API_TOKEN" and not config.server.read_only
     compose = yaml.safe_load((QUICKSTART / "compose.yaml").read_text())
     assert compose["services"]["scout"]["ports"] == ["${SCOUT_PUBLISH:-127.0.0.1:8400}:8400"]
     for name in ("compose.demo.yaml", "compose.voice.yaml"):

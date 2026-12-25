@@ -4,7 +4,7 @@
 Relative paths in it resolve against the config file's own directory, so a config directory can be moved
 or mounted anywhere.
 
-**Secrets never live in the YAML.** The file names an environment variable (``token_env: SCOUT_API_TOKEN``)
+**Secrets never live in the YAML.** The file names an environment variable (``token_env: ARGUS_SCOUT_API_TOKEN``)
 and :func:`resolve_secret` reads it from the process environment, else the suite settings file. :func:`load_config`
 first loads a ``.env`` file beside the config into the environment, without overriding variables that are already
 set, so a real environment wins over that file and both win over the suite file. Resolved values come back as :class:`~pydantic.SecretStr`
@@ -37,6 +37,7 @@ from argus_cortex import settings
 from argus_cortex.fs import PathRefused, safe_join
 from argus_cortex.net import plaintext_credential_host
 from argus_cortex.peers import peer_env, peer_url
+from argus_cortex.settings import Setting
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -53,6 +54,7 @@ from pydantic import (
     model_validator,
 )
 
+from argus_scout.declared import secret_setting, shadowed
 from argus_scout.severity import Severity
 
 ENV_FILE = ".env"
@@ -821,7 +823,7 @@ class ServerConfig(_Section):
     ``Host`` is not an IP address, ``localhost`` or listed here is refused with a 400, so a DNS-rebinding page can't
     read the API. A name listed here is also trusted as a same-host ``Origin`` for writes. ``/health`` and
     ``/metrics`` answer any ``Host``."""
-    token_env: EnvName | None = "SCOUT_API_TOKEN"
+    token_env: EnvName | None = "ARGUS_SCOUT_API_TOKEN"
     """Env var holding the bearer token for write routes. Unset or empty means every write route is closed."""
     read_auth: bool = False
     """Require the same bearer token on the read API (``/api/*`` GETs and ``/wall``). Off by default: scout binds
@@ -934,14 +936,17 @@ def parse_env_file(path: Path) -> dict[str, str]:
 def load_env_file(path: Path, environ: MutableMapping[str, str] | None = None) -> list[str]:
     """Load a ``.env`` file into the environment without overriding what is already set.
 
+    A variable already set under a declared setting's other name counts as set (``SCOUT_API_TOKEN`` in the real
+    environment keeps out the file's ``ARGUS_SCOUT_API_TOKEN``), or the file would win over the environment.
     Returns the names it set. A missing file is not an error.
     """
     environ = os.environ if environ is None else environ
     if not path.is_file():
         return []
+    present = set(environ)  # before the file: both names of one setting may be in it
     loaded = []
     for key, value in parse_env_file(path).items():
-        if key not in environ:
+        if not shadowed(key, present):
             environ[key] = value
             loaded.append(key)
     return loaded
@@ -951,13 +956,18 @@ def resolve_secret(env_name: str | None, environ: MutableMapping[str, str] | Non
     """The secret held in ``env_name``, or None when unnamed, unset or empty.
 
     From the process environment (which holds the ``.env`` beside the config once :func:`load_config` ran), else the
-    suite settings file, through ``argus_cortex.settings.get``: the same lookup argus-cortex's bearer auth makes, so
-    a token kept only in the suite file opens the write routes and the push route alike. An explicit ``environ`` is
-    read alone.
+    suite settings file, through ``argus_cortex.settings``: the same lookup argus-cortex's bearer auth makes, so
+    a token kept only in the suite file opens the write routes and the push route alike. A declared name is also read
+    under its old one (:func:`argus_scout.declared.secret_setting`). An explicit ``environ`` is read alone.
     """
     if not env_name:
         return None
-    value = settings.get(env_name) if environ is None else environ.get(env_name, "").strip()
+    declared = secret_setting(env_name)
+    if environ is not None:
+        names = (declared.name, *declared.aliases) if isinstance(declared, Setting) else (env_name,)
+        value = next((found for name in names if (found := environ.get(name, "").strip())), None)
+    else:
+        value = declared.get() if isinstance(declared, Setting) else settings.get(env_name)
     return SecretStr(value) if value else None
 
 

@@ -38,7 +38,7 @@ curl -s localhost:8400/wall
 curl -s 'localhost:8400/api/recommendations?status=proposed'
 curl -s localhost:8400/api/recommendations/<REC_ID>          # read it: note "revision"
 curl -s -X POST localhost:8400/api/recommendations/<REC_ID>/reject \
-  -H "Authorization: Bearer $SCOUT_API_TOKEN" -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $ARGUS_SCOUT_API_TOKEN" -H 'Content-Type: application/json' \
   -d '{"by": "<NAME>", "reason": "That volume is meant to be full", "revision": <N>}'
 ```
 
@@ -52,10 +52,10 @@ The report is stored with `meta.trigger: "request"` and then delivered through t
 
 ```bash
 curl -s -X POST localhost:8400/api/reports \
-  -H "Authorization: Bearer $SCOUT_API_TOKEN" -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $ARGUS_SCOUT_API_TOKEN" -H 'Content-Type: application/json' \
   -d '{"kind": "morning", "deliver": false}'
 curl -s -X POST localhost:8400/api/reports/<REPORT_ID>/deliver \
-  -H "Authorization: Bearer $SCOUT_API_TOKEN" -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $ARGUS_SCOUT_API_TOKEN" -H 'Content-Type: application/json' \
   -d '{"channels": ["<CHANNEL>"]}'
 ```
 
@@ -105,11 +105,11 @@ records `created_by` (the body's `by`) and a note naming the recommendation.
 
 ```bash
 curl -s -X POST localhost:8400/api/recommendations/<REC_ID>/approve \
-  -H "Authorization: Bearer $SCOUT_API_TOKEN" -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $ARGUS_SCOUT_API_TOKEN" -H 'Content-Type: application/json' \
   -d '{"by": "<NAME>", "revision": <N>, "standing": {"scope": "until", "until": "2026-12-31T00:00:00Z"}}'
 curl -s localhost:8400/api/approvals/rules
 curl -s -X DELETE localhost:8400/api/approvals/rules/<RULE_ID> \
-  -H "Authorization: Bearer $SCOUT_API_TOKEN" -H 'Content-Type: application/json' -d '{"by": "<NAME>"}'
+  -H "Authorization: Bearer $ARGUS_SCOUT_API_TOKEN" -H 'Content-Type: application/json' -d '{"by": "<NAME>"}'
 ```
 
 **All or nothing.** The manual approval and the rule are written in one store transaction: both happen or neither
@@ -139,7 +139,7 @@ When you have carried out an approved recommendation, record it:
 
 ```bash
 curl -s -X POST localhost:8400/api/recommendations/<REC_ID>/deployed \
-  -H "Authorization: Bearer $SCOUT_API_TOKEN" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $ARGUS_SCOUT_API_TOKEN" -H "Content-Type: application/json" \
   -d '{"by": "<NAME>", "note": "moved the backup to 23:00", "revision": <N>}'
 ```
 
@@ -170,7 +170,7 @@ Every write passes two independent layers.
      no `Origin` header (curl, scripts, producers) passes, as does a same-host origin whose host is an IP,
      `localhost` or a `server.trusted_hosts` name.
 2. **A bearer token, failing closed.** `Authorization: Bearer <TOKEN>`, where the token is the value of the variable
-   `server.token_env` names (`SCOUT_API_TOKEN` by default). Unset or empty is 503 (the route is closed), missing or
+   `server.token_env` names (`ARGUS_SCOUT_API_TOKEN` by default). Unset or empty is 503 (the route is closed), missing or
    wrong is 401. `token_env: null` keeps every write route closed for good. A webhook source with its own
    `token_env` accepts only that token, and that token is good for pushes as that source only. A push to a name
    that isn't a push source (unknown, or a poller) says 404 or 405 only to a caller holding the server token; anyone

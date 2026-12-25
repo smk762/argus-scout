@@ -20,6 +20,7 @@ jobs:
       ruff-version: "0.15.16"
       test-extras: "dev"
       python-versions: '["3.12", "3.13"]'
+      post-test: "make env-example CHECK=--check"
 
   suite-rules:
     # argus-ci suite rules: lint rules that each eliminate a finding class. New violations fail;

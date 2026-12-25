@@ -33,7 +33,7 @@ PARAMS = {"source": "hook", "event_id": "e1", "rec_id": "r1", "rule_id": "api-no
 
 @pytest.fixture(autouse=True)
 def tokens(monkeypatch):
-    monkeypatch.setenv("SCOUT_API_TOKEN", TOKEN)
+    monkeypatch.setenv("ARGUS_SCOUT_API_TOKEN", TOKEN)
     monkeypatch.setenv("OWN_TOKEN", OWN_TOKEN)
 
 
@@ -271,7 +271,7 @@ def test_the_server_token_still_learns_what_is_wrong(store, tmp_path):
 
 
 def test_no_server_token_closes_unknown_and_known_sources_alike(store, tmp_path, monkeypatch):
-    monkeypatch.delenv("SCOUT_API_TOKEN")
+    monkeypatch.delenv("ARGUS_SCOUT_API_TOKEN")
     with client_for(make_app(store, tmp_path)) as client:
         known = client.post("/api/events/hook", json={"summary": "x"})
         unknown = client.post("/api/events/no-such-source", json={"summary": "x"})

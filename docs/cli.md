@@ -153,7 +153,7 @@ $ argus-scout serve [OPTIONS]
 
 **Options**:
 
-* `-c, --config <file>`: scout.yaml; refuses to start if it is invalid. The container image sets SCOUT_CONFIG=/config/scout.yaml.  [env var: SCOUT_CONFIG]
+* `-c, --config <file>`: scout.yaml; refuses to start if it is invalid. In the container image: /config/scout.yaml.  [env var: ARGUS_SCOUT_CONFIG, SCOUT_CONFIG]
 * `--host <str>`: Bind address (default: server.host, else 127.0.0.1). Reads are open unless server.read_auth: keep it on loopback.
 * `--port <int>`: TCP port (default: server.port, else 8400).
 * `--help`: Show this message and exit.
