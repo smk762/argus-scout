@@ -13,8 +13,8 @@ channels:
   - kind: webhook
     name: chat
     url: https://<HOOK_HOST>/scout
-    token_env: SCOUT_CHAT_TOKEN
-    secret_env: SCOUT_CHAT_SECRET
+    token_env: ARGUS_SCOUT_CHAT_TOKEN
+    secret_env: ARGUS_SCOUT_CHAT_SECRET
     min_severity: warning          # only reports about something at warning or worse
 ```
 
@@ -73,7 +73,7 @@ services:
     voice_clone_id: <CLONE_ID>     # a stored clone; or speaker: <SPEAKER> for a built-in one
     language: en
     format: pcm_s16le              # what voice channels receive: pcm_s16le or wav
-    token_env: SCOUT_ECHO_TOKEN    # optional: the token of the echo consumer that made the clone
+    token_env: ARGUS_SCOUT_ECHO_TOKEN  # optional: the token of the echo consumer that made the clone
 ```
 
 | Key | Default | Meaning |

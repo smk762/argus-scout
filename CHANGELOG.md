@@ -21,6 +21,13 @@ workflow's GitHub Release takes its notes from that section and fails without on
 - This changelog, with a section for every release so far (#96).
 
 ### Changed
+- Scout's own variables are now `ARGUS_SCOUT_<NAME>`: `ARGUS_SCOUT_CONFIG`, and the names the examples and
+  `server.token_env`'s default use (`ARGUS_SCOUT_API_TOKEN`, `ARGUS_SCOUT_CI_TOKEN`, ...). The old `SCOUT_<NAME>`
+  names still work, and a secret read under one logs a warning. A variable `scout.yaml` names itself is read exactly
+  as named, so an existing config and `.env` need no change. The quickstart's and demo's `scout.yaml` name the new
+  variables: rebuild the image when you update the checkout, because 0.3.0 and older don't read an old `.env` under
+  them, and writes stay closed (smk762/argus-cortex#409).
+- The `.env.example` files are generated from `argus_scout.declared`, with every line commented out.
 - **Breaking:** the metrics `scout_reports_total` and `scout_deliveries_total` are now the gauges `scout_reports` and
   `scout_deliveries`, because pruning the store lowers them. Update dashboards and alerts that use the old names (#122).
 - **Breaking:** a signal rule with `rejection_ttl: 0s` or `expires_after: 0s` is refused. Leave the key out for the

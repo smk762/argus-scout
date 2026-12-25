@@ -15,6 +15,7 @@ from argus_scout.approvals import StandingApprovals, load_rules
 from argus_scout.budget import budget_from_config
 from argus_scout.channels import Delivery, build_channels, build_dispatcher
 from argus_scout.config import CONFIG_FILE, ENV_FILE, ConfigError, ScoutConfig, load_config, resolve_secret
+from argus_scout.declared import CONFIG
 from argus_scout.engine import RecommendationEngine
 from argus_scout.heartbeat import PolicyFile, report_gate
 from argus_scout.inbox import Inbox, InvalidEvent
@@ -444,10 +445,10 @@ def serve(
         None,
         "--config",
         "-c",
-        envvar="SCOUT_CONFIG",
+        envvar=[CONFIG.name, *CONFIG.aliases],
         exists=True,
         dir_okay=False,
-        help="scout.yaml; refuses to start if it is invalid. The container image sets SCOUT_CONFIG=/config/scout.yaml.",
+        help="scout.yaml; refuses to start if it is invalid. In the container image: /config/scout.yaml.",
     ),
     host: str | None = typer.Option(
         None,

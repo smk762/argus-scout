@@ -16,7 +16,7 @@ from argus_scout.store import SqliteStore
 
 @pytest.fixture(autouse=True)
 def tokens(monkeypatch):
-    monkeypatch.setenv("SCOUT_API_TOKEN", TOKEN)
+    monkeypatch.setenv("ARGUS_SCOUT_API_TOKEN", TOKEN)
     monkeypatch.setenv("OWN_TOKEN", OWN_TOKEN)
 
 

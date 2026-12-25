@@ -296,7 +296,7 @@ files:
         cfg.WebhookSource,
         level=3,
         common=cfg.SourceSettings,
-        example="sources:\n  - kind: webhook\n    name: ci\n    token_env: SCOUT_CI_TOKEN\n",
+        example="sources:\n  - kind: webhook\n    name: ci\n    token_env: ARGUS_SCOUT_CI_TOKEN\n",
         entry_model=cfg.WebhookSource,
     ),
     Section(
@@ -359,7 +359,7 @@ channels:
   - kind: webhook
     name: chat
     url: https://hooks.example.com/scout
-    secret_env: SCOUT_CHAT_SECRET
+    secret_env: ARGUS_SCOUT_CHAT_SECRET
     kinds: [morning, evening]
 """,
         entry_model=cfg.WebhookChannel,
@@ -453,7 +453,7 @@ server:
   host: 127.0.0.1
   port: 8400
   read_only: false
-  token_env: SCOUT_API_TOKEN
+  token_env: ARGUS_SCOUT_API_TOKEN
 """,
     ),
 ]
@@ -495,8 +495,8 @@ test fails if it drifts, so edit the model's descriptions, not this file. For a 
   unset, never its value.
 - **Empty sections.** A section whose keys are all commented out reads as its defaults, and an empty list as `[]`.
 - **Types.** *path*: a file path, relative to the config's directory. *env var name*: the name of a variable
-  (`SCOUT_API_TOKEN`), never the secret. *URL*: `http://` or `https://`; a trailing slash is dropped. Durations are
-  seconds.
+  (`ARGUS_SCOUT_API_TOKEN`), never the secret. *URL*: `http://` or `https://`; a trailing slash is dropped.
+  Durations are seconds.
 """
 
 PLUGINS = """\
@@ -518,8 +518,8 @@ Not in `scout.yaml`, on purpose:
 
 | Variable | Read by | Meaning |
 |---|---|---|
-| `SCOUT_CONFIG` | `argus-scout serve` | The config file when `--config` isn't given. The container image sets `/config/scout.yaml`. |
-| the variables `*_env` keys name | scout | Secrets: tokens, API keys, HMAC keys. |
+| `ARGUS_SCOUT_CONFIG` | `argus-scout serve` | The config file when `--config` isn't given, from the process environment only. Old name, still read: `SCOUT_CONFIG`, which the container image sets to `/config/scout.yaml`; the new name wins. |
+| the variables `*_env` keys name | scout | Secrets: tokens, API keys, HMAC keys. A variable the docs call `ARGUS_SCOUT_<NAME>` is still read under its old name `SCOUT_<NAME>`, with a warning. Any other name is read exactly as `scout.yaml` gives it. |
 | `ARGUS_GPU_BROKER_URL`, `ARGUS_GPU_BROKER_TOKEN`, `ARGUS_GPU_COORDINATOR`, `ARGUS_GPU_LEASE_TIMEOUT_S`, ... | argus-cortex | The host-wide GPU coordinator every argus service on the host shares, used when `services.llm.gpu` is set. See [narrative.md](narrative.md#gpu-leases). |
 | `ARGUS_XTTS_URL`, `ARGUS_TTS_URL`, `ARGUS_MASK_URL` | scout, through `argus_cortex.peers` | The suite-wide URL of an argus-echo engine or of argus-mask, read only when `services.echo` (with `peer`) or a `mask` channel leaves its `url` out. A value that isn't an absolute http(s) URL fails `check config`, naming the variable. |
 | `ARGUS_ENV_FILE` | argus-cortex | The suite settings file: `~/.config/argus/suite.env` (mode 600), or `/etc/argus/suite.env` in a container. The `ARGUS_*` variables above may live there instead of in each service's `.env`; the environment and the `.env` beside `scout.yaml` win. `off` disables it. |

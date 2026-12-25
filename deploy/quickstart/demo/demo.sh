@@ -35,7 +35,8 @@ dc() { # shellcheck disable=SC2046
 say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 note() { printf '   %s\n' "$*"; }
 
-token() { sed -n 's/^SCOUT_API_TOKEN=//p' "$ENV_FILE"; }
+# The new name first, then the one a .env written before the rename has: the order scout reads them in.
+token() { for n in ARGUS_SCOUT_API_TOKEN SCOUT_API_TOKEN; do sed -n "s/^$n=\(.\)/\1/p" "$ENV_FILE"; done | sed -n 1p; }
 
 api() { # api METHOD PATH [JSON]
   # The token reaches curl on stdin (-H @-), never in its arguments: those any local user can read from ps.
@@ -96,9 +97,9 @@ for line in report.get("text", "").splitlines():
 }
 
 ensure_env() {
-  [[ -f "$ENV_FILE" ]] && grep -q '^SCOUT_API_TOKEN=.' "$ENV_FILE" && return
+  [[ -f "$ENV_FILE" ]] && grep -Eq '^(ARGUS_)?SCOUT_API_TOKEN=.' "$ENV_FILE" && return
   umask 077
-  printf 'SCOUT_API_TOKEN=%s\n' "$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" >>"$ENV_FILE"
+  printf 'ARGUS_SCOUT_API_TOKEN=%s\n' "$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" >>"$ENV_FILE"
   note "wrote a random API token to demo/config/.env"
 }
 

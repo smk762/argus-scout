@@ -61,14 +61,14 @@ stops seeing it (`resolve_missing`, below).
 sources:
   - kind: webhook
     name: ci
-    token_env: SCOUT_CI_TOKEN   # optional: this source's own token
+    token_env: ARGUS_SCOUT_CI_TOKEN  # optional: this source's own token
 ```
 
 The producer POSTs one envelope, or a list of up to 100, to `/api/events/<name>`:
 
 ```bash
 curl -s -X POST localhost:8400/api/events/ci \
-  -H "Authorization: Bearer $SCOUT_CI_TOKEN" -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $ARGUS_SCOUT_CI_TOKEN" -H 'Content-Type: application/json' \
   -d '{"event_id": "nightly", "severity": "warning", "summary": "Nightly build failed",
        "link": "https://ci.example.com/runs/42", "requires_ack": true}'
 ```
@@ -114,7 +114,7 @@ sources:
       summary: message
       severity: level
     id: name                         # what identifies an item
-    auth_env: SCOUT_BACKUPS_AUTH     # optional: the value sent in auth_header
+    auth_env: ARGUS_SCOUT_BACKUPS_AUTH  # optional: the value sent in auth_header
 ```
 
 For a response like `{"jobs": [{"name": "photos", "level": "warning", "message": "Photos backup is 3 days old"}]}`
@@ -151,7 +151,7 @@ any item was skipped as malformed, or one cut at the 500-item cap, is incomplete
 off for an endpoint that reports only changes.
 
 **Auth and limits.** `auth_env` names the variable whose value goes in `auth_header` (default `Authorization`),
-so `SCOUT_BACKUPS_AUTH=Bearer <TOKEN>` in `.env`. If the variable is unset the poll fails rather than going out
+so `ARGUS_SCOUT_BACKUPS_AUTH=Bearer <TOKEN>` in `.env`. If the variable is unset the poll fails rather than going out
 without credentials. Only the configured scheme, host and port skip the public-address rule (so a LAN address is fine). A redirect
 is checked again: to the same scheme, host and port it is allowed, and to anything else (another host, or another port
 or scheme on the same host, such as `http://` to `https://`) it must pass the public-address rule, so a redirect may

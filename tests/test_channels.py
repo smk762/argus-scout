@@ -750,7 +750,7 @@ def test_channel_config():
             "services": {"echo": {"url": "https://echo.example", "token_env": "C"}},
         }
     )
-    assert config.secret_env_names() == ["SCOUT_API_TOKEN", "A", "B", "C"]
+    assert config.secret_env_names() == ["ARGUS_SCOUT_API_TOKEN", "A", "B", "C"]
     assert parse_config({"channels": None}).channels == []
 
 

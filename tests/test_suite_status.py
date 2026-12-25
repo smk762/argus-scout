@@ -752,7 +752,7 @@ async def test_suite_report_never_asks_the_model():
 
 @pytest.fixture
 def api(tmp_path, monkeypatch):
-    monkeypatch.setenv("SCOUT_API_TOKEN", TOKEN)
+    monkeypatch.setenv("ARGUS_SCOUT_API_TOKEN", TOKEN)
     store = SqliteStore(tmp_path / "scout.db")
 
     def make(*, source: bool = True, **server):

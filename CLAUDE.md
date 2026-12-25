@@ -51,6 +51,7 @@ make install   # uv venv + editable install with the "dev" extras
 make test      # pytest --tb=short -q
 make lint      # ruff check + format --check (pinned ruff 0.15.16)
 make docs      # regenerate docs/cli.md and docs/config.md after changing a command or a config model
+make env-example   # regenerate both .env.example files after changing src/argus_scout/declared.py
 ```
 
 Run one test: `uv run --no-sync pytest tests/test_x.py::test_name -q`.

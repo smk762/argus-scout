@@ -148,7 +148,7 @@ and the suite report lists them all. The details are in [docs/suite.md](../../do
 The HTTP API refuses every write by default (`server.read_only: true`, and no token). To accept status events,
 acks and approvals:
 
-1. `cp config/.env.example config/.env` and set `SCOUT_API_TOKEN` (generate one with
+1. `cp config/.env.example config/.env` and set `ARGUS_SCOUT_API_TOKEN` (generate one with
    `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`).
 2. In `config/scout.yaml`, set `server.read_only: false`.
 3. `docker compose restart scout`.
@@ -163,12 +163,12 @@ restart scout, and push an event:
 
 ```bash
 curl -s -X POST localhost:8400/api/events/ci \
-  -H "Authorization: Bearer $SCOUT_API_TOKEN" -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $ARGUS_SCOUT_API_TOKEN" -H 'Content-Type: application/json' \
   -d '{"event_id": "build-42", "severity": "warning", "summary": "Nightly build failed"}'
 ```
 
 Within a minute (`schedule.status_interval`) a status update appears in `config/scout-reports.log`. Give a
-source its own token with `token_env: SCOUT_CI_TOKEN` and set that in `config/.env`. To poll a JSON endpoint
+source its own token with `token_env: ARGUS_SCOUT_CI_TOKEN` and set that in `config/.env`. To poll a JSON endpoint
 instead, see the `json_poll` source in the reference config (`argus-scout init`).
 
 ## Changing the policy

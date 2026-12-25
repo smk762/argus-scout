@@ -32,7 +32,7 @@ RUN if [ -n "$VERSION" ]; then export SETUPTOOLS_SCM_PRETEND_VERSION="$VERSION";
 
 # Mount a config directory at /config (scout.yaml, its .env, and the files it names). Relative paths in
 # scout.yaml resolve against it, so the default store (scout.db) lands there too and survives restarts.
-# Point SCOUT_CONFIG elsewhere to use another file. `serve` refuses to start without a valid config.
+# Point ARGUS_SCOUT_CONFIG elsewhere to use another file. `serve` refuses to start without a valid config.
 #
 # The final stage runs as scout (uid 1000), not root. The app files stay root-owned and world-readable;
 # the process writes only under /config. Create that directory here, before VOLUME, so an anonymous
@@ -42,6 +42,8 @@ RUN groupadd --gid 1000 scout \
     && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/scout scout \
     && install -d -o scout -g scout -m 0755 /config
 USER scout
+# The default is set under the old name on purpose: ARGUS_SCOUT_CONFIG wins over it, so setting the new name here
+# would silently override a deployment that still sets SCOUT_CONFIG.
 ENV SCOUT_CONFIG=/config/scout.yaml
 VOLUME ["/config"]
 

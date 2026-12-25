@@ -697,33 +697,33 @@ async def test_mask_bearer_token_from_env_and_refusal_without_it():
     fake = FakeMask(mask_health(screens=READY))
     # token_env requires https (or http to loopback); the helper's default URL is plain http to a LAN name.
     await mask_channel(
-        fake, url="https://mask:8000", token_env="SCOUT_MASK_TOKEN", environ={"SCOUT_MASK_TOKEN": "s3cret"}
+        fake, url="https://mask:8000", token_env="ARGUS_SCOUT_MASK_TOKEN", environ={"ARGUS_SCOUT_MASK_TOKEN": "s3cret"}
     ).play(speech(), message())
     assert {r.headers["authorization"] for r in fake.requests} == {"Bearer s3cret"}
     unset = FakeMask(mask_health(screens=READY))
-    with pytest.raises(ChannelError, match="SCOUT_MASK_TOKEN is not set"):
-        await mask_channel(unset, url="https://mask:8000", token_env="SCOUT_MASK_TOKEN").play(speech(), message())
+    with pytest.raises(ChannelError, match="ARGUS_SCOUT_MASK_TOKEN is not set"):
+        await mask_channel(unset, url="https://mask:8000", token_env="ARGUS_SCOUT_MASK_TOKEN").play(speech(), message())
     assert unset.requests == []
     with pytest.raises(ValidationError, match="token_env requires https"):
-        MaskConfig(kind="mask", name="face", url="http://mask:8000", face="holly", token_env="SCOUT_MASK_TOKEN")
+        MaskConfig(kind="mask", name="face", url="http://mask:8000", face="holly", token_env="ARGUS_SCOUT_MASK_TOKEN")
     assert (
         MaskConfig(
-            kind="mask", name="face", url="http://127.0.0.1:8000", face="holly", token_env="SCOUT_MASK_TOKEN"
+            kind="mask", name="face", url="http://127.0.0.1:8000", face="holly", token_env="ARGUS_SCOUT_MASK_TOKEN"
         ).token_env
-        == "SCOUT_MASK_TOKEN"
+        == "ARGUS_SCOUT_MASK_TOKEN"
     )
 
 
 def test_mask_token_accepts_a_listed_plain_http_host(monkeypatch):
     monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
     with pytest.raises(ValidationError, match="token_env requires https"):
-        MaskConfig(kind="mask", name="face", url="http://mask:8000", face="holly", token_env="SCOUT_MASK_TOKEN")
+        MaskConfig(kind="mask", name="face", url="http://mask:8000", face="holly", token_env="ARGUS_SCOUT_MASK_TOKEN")
     monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "mask:8000")
     assert (
         MaskConfig(
-            kind="mask", name="face", url="http://mask:8000", face="holly", token_env="SCOUT_MASK_TOKEN"
+            kind="mask", name="face", url="http://mask:8000", face="holly", token_env="ARGUS_SCOUT_MASK_TOKEN"
         ).token_env
-        == "SCOUT_MASK_TOKEN"
+        == "ARGUS_SCOUT_MASK_TOKEN"
     )
 
 

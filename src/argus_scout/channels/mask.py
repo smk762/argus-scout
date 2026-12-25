@@ -7,7 +7,7 @@
       url: http://mask:8000           # the argus-mask server
       face: <FACE_ID>                 # a face id or alias it serves
       wait_ready: 0                   # seconds to wait for a screen that can be heard; 0: skip at once
-      token_env: SCOUT_MASK_TOKEN     # optional: a bearer token for a proxy in front of mask
+      token_env: ARGUS_SCOUT_MASK_TOKEN  # optional: a bearer token for a proxy in front of mask
       transport: http                 # http (POST /push) or websocket (the source socket, which can disclose)
       cloned_voice_consented: false   # websocket only: attest a cloned voice's owner consented (mask shows it)
       allow_cloned_voice: false       # http only: push a cloned voice with no disclosure (not recommended)
