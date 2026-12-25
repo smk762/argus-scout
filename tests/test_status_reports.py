@@ -265,6 +265,56 @@ async def test_a_condition_that_clears_and_recurs_is_reported_again(store):
     assert again is not None and again.meta["facts"]["events"] == ["e1"]
 
 
+async def test_an_escalation_during_delivery_is_still_news_on_the_next_tick(store):
+    """POST /api/events (or a poll) can raise the same id while the status report is being delivered. The report
+    described the warning; marking the critical form announced would hide it until reannounce."""
+    clock = Clock()
+    inbox = Inbox(store, clock=clock)
+    inbox.ingest(ev("e1", "warning", "Disk 90% full"))
+
+    async def escalate(report: Report) -> None:
+        inbox.ingest(ev("e1", "critical", "Disk 90% full"))
+
+    cycle = StatusCycle(
+        store, PolicyFile(None), clock=clock, inbox=inbox, narrator=Narrator(store, clock=clock), deliver=escalate
+    )
+    first = (await cycle()).report
+    assert first is not None
+    entry = store.get_entry("mon", "e1")
+    assert entry is not None and entry.event.severity is Severity.CRITICAL
+    assert entry.event.last_broadcast_at is None
+    clock.advance(minutes=5)
+    again = (await status_cycle(store, PolicyFile(None), clock, inbox=inbox)()).report
+    assert again is not None and again.meta["facts"]["events"] == ["e1"]
+    assert "critical" in again.text.lower() or "Disk 90% full" in again.text
+
+
+async def test_a_recurrence_during_delivery_is_still_news_on_the_next_tick(store, write_file):
+    """The condition can clear and come back under the same fingerprint while a reannounce is in flight. Announce
+    state is cleared on recurrence; stamping it again would hide the new occurrence."""
+    clock = Clock()
+    inbox = Inbox(store, clock=clock)
+    policy = PolicyFile(write_file("hb.yaml", "reannounce:\n  warning: 60\n"))
+    inbox.ingest(ev("e1", "warning", "Disk 90% full"))
+    assert (await status_cycle(store, policy, clock, inbox=inbox)()).report is not None
+    clock.advance(seconds=61)
+
+    async def recur(report: Report) -> None:
+        inbox.resolve_missing("mon", [])
+        inbox.ingest(ev("e1", "warning", "Disk 90% full"))
+
+    reporting = StatusCycle(
+        store, policy, clock=clock, inbox=inbox, narrator=Narrator(store, clock=clock), deliver=recur
+    )
+    assert (await reporting()).report is not None
+    entry = store.get_entry("mon", "e1")
+    assert entry is not None and entry.resolved_at is None
+    assert entry.event.last_broadcast_at is None
+    clock.advance(minutes=5)
+    again = (await status_cycle(store, policy, clock, inbox=inbox)()).report
+    assert again is not None and again.meta["facts"]["events"] == ["e1"]
+
+
 async def test_a_delivery_that_raises_leaves_the_news_unannounced(store):
     clock = Clock()
     inbox = Inbox(store, clock=clock)

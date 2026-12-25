@@ -34,6 +34,14 @@ workflow's GitHub Release takes its notes from that section and fails without on
 - Requires argus-cortex 0.23 (#94, #103).
 
 ### Fixed
+- Status reports: an event that escalates or recurs while a report is being written or delivered is no longer
+  marked announced, so the new form is still news on the next tick.
+- Recommendation engine: a leftover `draft` from a crash between the two propose writes is promoted on the next
+  cycle, and the two writes now commit together.
+- Snapcast: a cancel while waiting out `restore_delay` after a writer failure is reported as a cancel, not as the
+  writer error.
+- Standing approvals: the pattern-search worker speaks JSON instead of pickle.
+- Docs: mask `url` and `token_env`, the suite degraded window, and HTTP budget caps now match the validators.
 - Standing approvals:
   - Titles that differ only in a combining mark, such as a Devanagari or Thai vowel sign, no longer match the same
     rule (#133).

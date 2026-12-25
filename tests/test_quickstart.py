@@ -195,6 +195,14 @@ def test_the_health_regexp_finds_status_wherever_the_key_sits(indent):
         assert not matches(before, "degraded", {"last": said_ok, "checks": {"dep": said_ok}}), before
 
 
+def test_suite_doc_defines_degraded_as_time_without_an_ok():
+    """The events table and the config table must use one definition: time without an ok, not 'never ok'."""
+    text = (ROOT / "docs" / "suite.md").read_text()
+    assert "never `ok`" not in text
+    assert "without an `ok`" in text
+    assert "Seconds without an `ok` from `/health`" in text
+
+
 def test_suite_doc_states_the_unauthenticated_directory_exposure():
     """GET /directory/sd needs no token; the operator doc must say so and how to limit who can reach it."""
     text = (ROOT / "docs" / "suite.md").read_text()

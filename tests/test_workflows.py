@@ -44,6 +44,17 @@ def test_workflows_found() -> None:
     assert WORKFLOWS, "no workflows found under .github/workflows"
 
 
+def test_branch_rules_workflow_checks_prs_into_dev_and_main() -> None:
+    """CLAUDE.md: PRs target dev; main follows dev. CI has to check that, not only document it."""
+    path = ROOT / ".github" / "workflows" / "branch-rules.yml"
+    workflow = yaml.safe_load(path.read_text())
+    on = workflow[True] if True in workflow else workflow["on"]
+    assert set(on["pull_request"]["branches"]) == {"dev", "main"}
+    assert set(on["push"]["branches"]) == {"dev", "main"}
+    uses = workflow["jobs"]["branch-rules"]["uses"]
+    assert uses.startswith("smk762/argus-ci/.github/workflows/branch-rules.yml@")
+
+
 @pytest.mark.parametrize("workflow", WORKFLOWS, ids=lambda p: p.name)
 def test_workflow_pythons_satisfy_requires_python(workflow: Path) -> None:
     spec = _requires_python()

@@ -689,3 +689,14 @@ def test_the_deployed_walker_allows_a_literal_move_short_of_deployed(status):
     literal ``Status.X``, which the walker allows for every status but ``DEPLOYED`` (refused in the bite cases)."""
     assert _deployed_offenders("engine.py", f"rec.transition(Status.{status})") == []
     assert _deployed_offenders("engine.py", "rec.transition(Status.DEPLOYED)")
+
+
+def test_the_pattern_worker_does_not_unpickle():
+    """The standing-rule search worker talks JSON: unpickling a reply would be a Semgrep hit even on a pipe we own."""
+    from argus_scout.approvals import pattern_search
+
+    source = Path(__file__).resolve().parent.parent / "src" / "argus_scout" / "approvals.py"
+    text = source.read_text()
+    assert "pickle" not in text
+    assert pattern_search("disk", "the disk is filling")
+    assert not pattern_search("disk", "nothing here")

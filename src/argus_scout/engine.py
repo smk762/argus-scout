@@ -185,6 +185,10 @@ class RecommendationEngine:
             note: str | None = None  # set when an escalated standing approval was retired: re-propose regardless
             if open_recs:
                 rec = open_recs[0]
+                if rec.status == Status.DRAFT:
+                    rec = self._promote_draft(rec, now)
+                    if rec is None:
+                        continue
                 block = self._escalated_past_standing(rec, hit)
                 if block is None:
                     if self._refresh(rec, hit, now):
@@ -242,6 +246,19 @@ class RecommendationEngine:
         if rank(hit.severity) <= rank(rec.severity):
             return None
         return guardrail_block(replace(rec, severity=hit.severity))
+
+    def _promote_draft(self, rec: Recommendation, now: datetime) -> Recommendation | None:
+        """Move a leftover DRAFT to PROPOSED. A crash used to leave one; OPEN then blocked the key forever."""
+        if not rec.transition(Status.PROPOSED, now=now):
+            return None
+        if not self._save(rec, Status.DRAFT, by=ENGINE):
+            return self.store.get_recommendation(rec.id)
+        if self.approvals is not None and self.approvals.apply(rec, now) is not None:
+            if self._save(rec, Status.PROPOSED):
+                log.info("engine.auto_approved", key=rec.key, rule=rec.approved_by_rule)
+            else:
+                rec = self.store.get_recommendation(rec.id) or rec
+        return rec
 
     def _refresh(self, rec: Recommendation, hit: SignalHit, now: datetime) -> bool:
         loaded = rec.status
@@ -331,9 +348,12 @@ class RecommendationEngine:
             expires_at=self._expires_at(hit, now),
             peak=hit.value,
         )
-        self.store.save_recommendation(rec, by=ENGINE, expected_status=None)
-        rec.transition(Status.PROPOSED, now=now)
-        self.store.save_recommendation(rec, by=ENGINE, expected_status=Status.DRAFT, expected_revision=rec.revision)
+        # Both writes commit together: a crash between them used to leave a DRAFT that OPEN treats as live, so
+        # the key was never proposed again and never expired (expiry scans only PROPOSED).
+        with self.store.transaction():
+            self.store.save_recommendation(rec, by=ENGINE, expected_status=None)
+            rec.transition(Status.PROPOSED, now=now)
+            self.store.save_recommendation(rec, by=ENGINE, expected_status=Status.DRAFT, expected_revision=rec.revision)
         if self.approvals is not None and self.approvals.apply(rec, now) is not None:
             # The transition records rule:<id> as who approved it. A person who decided first wins.
             if self._save(rec, Status.PROPOSED):

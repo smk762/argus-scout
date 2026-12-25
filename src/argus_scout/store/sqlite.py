@@ -454,13 +454,38 @@ class SqliteStore:
             )
             return cur.rowcount > 0
 
-    def mark_announced(self, source: str, event_id: str, *, at: datetime | None = None) -> bool:
-        """Record a broadcast: sets ``last_broadcast_at`` and bumps ``broadcast_count``."""
+    def mark_announced(
+        self,
+        source: str,
+        event_id: str,
+        *,
+        at: datetime | None = None,
+        fingerprint: str | None = None,
+        last_broadcast_at: datetime | None | Unchecked = UNCHECKED,
+    ) -> bool:
+        """Record a broadcast: sets ``last_broadcast_at`` and bumps ``broadcast_count``.
+
+        With ``fingerprint``, the row is marked only while it is still that fingerprint and still open, so an
+        escalation or a resolve during a report cannot stamp the newer form as already announced. With
+        ``last_broadcast_at`` (including ``None``), the stored announce time must still be the one the report
+        saw: a recurrence clears it, and marking then would hide the new occurrence.
+        """
+        where = ["source = ?", "event_id = ?"]
+        params: list[Any] = [_ts(_now(at)), source, event_id]
+        if fingerprint is not None:
+            where += ["fingerprint = ?", "resolved_at IS NULL"]
+            params += [fingerprint]
+        if last_broadcast_at is not UNCHECKED:
+            if last_broadcast_at is None:
+                where.append("last_announced_at IS NULL")
+            else:
+                where.append("last_announced_at = ?")
+                params.append(_ts(last_broadcast_at))
         with self._tx() as conn:
             cur = conn.execute(
-                """UPDATE events SET last_announced_at = ?, broadcast_count = broadcast_count + 1
-                   WHERE source = ? AND event_id = ?""",
-                (_ts(_now(at)), source, event_id),
+                "UPDATE events SET last_announced_at = ?, broadcast_count = broadcast_count + 1 WHERE "
+                + " AND ".join(where),
+                params,
             )
             return cur.rowcount > 0
 

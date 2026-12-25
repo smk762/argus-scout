@@ -132,3 +132,12 @@ def test_every_guide_is_linked_from_the_readme():
     readme = (ROOT / "README.md").read_text()
     missing = [p.name for p in DOCS[1:] if f"(docs/{p.name})" not in readme]
     assert not missing, f"link these from the README's Docs table: {missing}"
+
+
+def test_operations_doc_states_which_http_work_is_capped():
+    """Reports over HTTP are always capped; other HTTP work may go over unless block_manual is set."""
+    text = (ROOT / "docs" / "operations.md").read_text()
+    assert "reports written or delivered over HTTP" in text
+    assert "always held to the" in text
+    assert "Other work done while serving an HTTP request goes over the cap" in text
+    assert "Work done while serving an HTTP request goes over the cap and is logged" not in text

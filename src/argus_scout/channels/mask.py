@@ -122,8 +122,8 @@ class MaskConfig(ChannelSettings):
     seed: int = Field(default=0, ge=0, le=2**31 - 1)
     """The idle layer's seed."""
     token_env: EnvName | None = None
-    """Env var holding a bearer token, for a proxy in front of mask. Requires ``https`` (or ``http`` to loopback);
-    unset: no Authorization header."""
+    """Env var holding a bearer token, for a proxy in front of mask. Requires ``https``, ``http`` to loopback, or a
+    host listed in ``ARGUS_PLAIN_HTTP_KEY_HOSTS``. Unset: no Authorization header."""
     timeout: float = Field(default=120.0, gt=0, le=600)
     """Seconds the whole delivery may take: mask answers a push when the speech ends."""
     transport: Literal["http", "websocket"] = "http"
@@ -149,7 +149,10 @@ class MaskConfig(ChannelSettings):
     def _token_needs_tls_or_loopback(self) -> MaskConfig:
         # A bearer token on plain http to a non-loopback host crosses the network in cleartext.
         if self.token_env and (where := plaintext_credential_host(self.url)):
-            raise ValueError(f"token_env requires https (or http to loopback); {where} is plain http")
+            raise ValueError(
+                f"token_env requires https (or http to loopback); {where} is plain http: use https, or list the host in "
+                "ARGUS_PLAIN_HTTP_KEY_HOSTS"
+            )
         return self
 
 

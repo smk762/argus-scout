@@ -219,7 +219,15 @@ class StatusCycle:
         await self.deliver(report)
         for group in groups:
             for event in group.events:
-                self.store.mark_announced(event.source, event.event_id, at=now)
+                # Only the form this report described: an escalation or recurrence during the model call or
+                # delivery clears announce state, and stamping the new row would hide it until reannounce.
+                self.store.mark_announced(
+                    event.source,
+                    event.event_id,
+                    at=now,
+                    fingerprint=event.fingerprint,
+                    last_broadcast_at=event.last_broadcast_at,
+                )
         return report
 
 

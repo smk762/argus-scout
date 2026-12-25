@@ -82,6 +82,46 @@ def test_new_hit_becomes_a_proposal_with_key_and_expiry(engine, store):
     assert [t.to_status for t in store.recommendation_history(rec.id)] == [Status.DRAFT, Status.PROPOSED]
 
 
+def test_a_failed_second_propose_write_leaves_no_draft(engine, store, monkeypatch):
+    """A crash between the DRAFT insert and the PROPOSED save used to leave a DRAFT that blocked the key."""
+    real = store.save_recommendation
+    calls = {"n": 0}
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("disk full")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(store, "save_recommendation", flaky)
+    with pytest.raises(RuntimeError, match="disk full"):
+        engine.run_cycle(ran(hit()))
+    assert store.list_recommendations() == []
+
+
+def test_a_leftover_draft_is_proposed_on_the_next_cycle(engine, store):
+    rec = Recommendation(
+        title="/data on node-a:9100 is 90% full",
+        action="Free space on /data.",
+        rationale="",
+        impact="low",
+        confidence=Confidence.HIGH,
+        analyzer="disk-filling",
+        severity=Severity.WARNING,
+        key=KEY,
+        created_at=T0,
+        updated_at=T0,
+        last_seen_at=T0,
+    )
+    store.save_recommendation(rec, by="engine")
+    assert store.get_recommendation(rec.id).status is Status.DRAFT
+    report = engine.run_cycle(ran(hit()))
+    got = store.get_recommendation(rec.id)
+    assert got is not None and got.status is Status.PROPOSED
+    assert report.new == []
+    assert [r.id for r in report.refreshed] == [rec.id]
+
+
 def test_same_key_refreshes_never_duplicates(engine, store, clock):
     [rec] = engine.run_cycle(ran(hit())).new
     clock.advance(minutes=15)
