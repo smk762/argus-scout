@@ -282,12 +282,12 @@ Needs the `mask` extra: `pip install "argus-scout[mask]"`.
 |---|---|---|---|---|
 | `kind` | `mask` | required |  | Selects this kind. |
 | `timeout` | number | `120.0` | > 0, <= 600 | Seconds the whole delivery may take: mask answers a push when the speech ends. |
-| `url` | URL | required |  | The argus-mask server. Only that scheme, host and port are contacted, with no redirects. Left out, it is the suite-wide `ARGUS_MASK_URL` (the environment, then the suite settings file; `argus_cortex.peers`). |
+| `url` | URL | required unless `ARGUS_MASK_URL` is set |  | The argus-mask server. Only that scheme, host and port are contacted, with no redirects. Left out, it is the suite-wide `ARGUS_MASK_URL` (the environment, then the suite settings file; `argus_cortex.peers`). |
 | `face` | text | required | matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` | A face id or alias the server serves. |
 | `wait_ready` | number | `0.0` | >= 0, <= 300 | Seconds to wait for a ready screen before skipping. 0: skip at once. |
 | `poll_interval` | number | `1.0` | > 0, <= 30 | Seconds between readiness checks while waiting. |
 | `seed` | integer | `0` | >= 0, <= 2147483647 | The idle layer's seed. |
-| `token_env` | env var name or null | `null` |  | Env var holding a bearer token, for a proxy in front of mask. Requires `https` (or `http` to loopback); unset: no Authorization header. |
+| `token_env` | env var name or null | `null` |  | Env var holding a bearer token, for a proxy in front of mask. Requires `https`, `http` to loopback, or a host listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS`. Unset: no Authorization header. |
 | `transport` | `http` \| `websocket` | `http` |  | How speech reaches mask: `http` (`POST /push`) or `websocket` (its source socket, whose hello sets the disclosure label for a cloned voice). `url` is always `http(s)://`: the socket uses the same host and port, with `ws://` for `http` and `wss://` for `https`, derived from it (`source_url`). |
 | `allow_cloned_voice` | boolean | `false` |  | http only: push speech in a cloned voice (`SpeechAudio.cloned`) anyway. Off by default: `/push` can't set mask's disclosure label, so a face would speak in a possibly real person's voice with no disclosure. Use `transport: websocket` instead, which discloses it. Ignored over websocket. |
 | `cloned_voice_consented` | boolean | `false` |  | websocket only: setting this attests that the owner of the cloned voice (`services.echo.voice_clone_id`) consented to its use. Cloned speech is then pushed with mask's disclosure label, which every viewer sees as "An AI voice of a real person, used with their consent": mask displays your claim. Scout can't verify it. Unset, cloned speech is skipped over websocket. Synthetic voices are unaffected. |

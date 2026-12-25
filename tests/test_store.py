@@ -171,6 +171,26 @@ def test_mark_announced_drives_reannounce(store):
     assert reannounce_due([got], policy, now=T0 + timedelta(seconds=interval))
 
 
+def test_mark_announced_refuses_a_changed_fingerprint_or_announce_stamp(store):
+    store.upsert_event(event(), now=T0)
+    first = store.get_event("nas", "disk-1")
+    store.upsert_event(event(severity="critical"), now=T0 + timedelta(seconds=1))
+    assert (
+        store.mark_announced(
+            "nas", "disk-1", at=T0, fingerprint=first.fingerprint, last_broadcast_at=first.last_broadcast_at
+        )
+        is False
+    )
+    assert store.get_event("nas", "disk-1").last_broadcast_at is None
+    current = store.get_event("nas", "disk-1")
+    assert (
+        store.mark_announced(
+            "nas", "disk-1", at=T0, fingerprint=current.fingerprint, last_broadcast_at=current.last_broadcast_at
+        )
+        is True
+    )
+
+
 def test_datetimes_normalised_to_utc(store):
     local = datetime(2026, 3, 1, 14, 0, tzinfo=timezone(timedelta(hours=2)))
     store.upsert_event(event(), now=local)

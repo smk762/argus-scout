@@ -463,10 +463,25 @@ def documented_verifier():
     return verify
 
 
+def _documented_verifier_snippet() -> str:
+    page = (Path(__file__).resolve().parent.parent / "docs" / "channels.md").read_text()
+    section = page[page.index("To verify a signature") :]
+    return section[section.index("```python\n") + len("```python\n") :].split("```", 1)[0]
+
+
 def test_documented_verifier_loads_the_page_without_exec():
-    """The documented snippet is this repo's own page, but running it through exec() is still a Semgrep hit."""
-    tree = ast.parse(Path(__file__).read_text())
-    called = {node.func.id for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+    """The documented snippet is what a receiver runs: it must not call exec or eval, including aliases."""
+    tree = ast.parse(_documented_verifier_snippet())
+    banned = {"exec", "eval"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in banned:
+            raise AssertionError(f"documented verifier uses {node.id}")
+        if isinstance(node, ast.Attribute) and node.attr in banned:
+            raise AssertionError(f"documented verifier uses .{node.attr}")
+    loader = ast.parse(Path(__file__).read_text())
+    called = {
+        node.func.id for node in ast.walk(loader) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    }
     assert "exec" not in called
 
 

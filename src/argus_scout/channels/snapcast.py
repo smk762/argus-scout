@@ -391,10 +391,9 @@ class SnapcastChannel:
             except Exception:
                 if undo:
                     # The writer may have failed partway through (broken pipe, stall): snapserver still plays what
-                    # it buffered, so wait out restore_delay before restoring. A cancel cuts the wait short while
-                    # still restoring in finally.
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await asyncio.sleep(cfg.restore_delay)
+                    # it buffered, so wait out restore_delay before restoring. A cancel cuts the wait short and
+                    # propagates; finally still restores.
+                    await asyncio.sleep(cfg.restore_delay)
                 raise
             if undo:  # let the speakers play out what is still buffered before putting things back
                 deadline = started + duration + cfg.restore_delay

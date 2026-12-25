@@ -714,6 +714,19 @@ async def test_mask_bearer_token_from_env_and_refusal_without_it():
     )
 
 
+def test_mask_token_accepts_a_listed_plain_http_host(monkeypatch):
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    with pytest.raises(ValidationError, match="token_env requires https"):
+        MaskConfig(kind="mask", name="face", url="http://mask:8000", face="holly", token_env="SCOUT_MASK_TOKEN")
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "mask:8000")
+    assert (
+        MaskConfig(
+            kind="mask", name="face", url="http://mask:8000", face="holly", token_env="SCOUT_MASK_TOKEN"
+        ).token_env
+        == "SCOUT_MASK_TOKEN"
+    )
+
+
 async def test_mask_push_refused_for_a_vanished_screen_is_skipped_and_errors_fail():
     gone = await mask_channel(FakeMask(mask_health(screens=READY), push_status=409)).play(speech(), message())
     assert gone.status == "skipped" and "can be heard" in gone.detail
@@ -1031,6 +1044,25 @@ async def test_a_failed_writer_waits_out_the_buffer_before_restoring(tmp_path, m
         await channel.play(speech(), message())
     assert rpc.percent == 30  # restored all the same
     assert failed_at and restored_at and restored_at[0] - failed_at[0] >= 0.25
+
+
+async def test_a_cancel_during_the_failed_writer_buffer_wait_is_not_swallowed(tmp_path, monkeypatch):
+    """A cancel while waiting out restore_delay after a writer failure must surface as CancelledError, not as the
+    writer error: swallowing it would let a shutdown look like an ordinary delivery failure."""
+    rpc = StatefulRpc()
+
+    def failing_play(cfg, data, duration, stop=None):
+        raise ChannelError("the FIFO's reader went away mid-speech")
+
+    monkeypatch.setattr(snapcast_module, "play_into_fifo", failing_play)
+    channel = SnapcastChannel(snap_cfg(tmp_path / "x.fifo", control="tcp://snap:1705", volume=70, restore_delay=0.4))
+    channel.rpc = rpc
+    play = asyncio.create_task(channel.play(speech(), message()))
+    await asyncio.sleep(0.05)
+    play.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await play
+    assert rpc.percent == 30  # finally still restored
 
 
 async def test_a_play_cancelled_during_the_buffer_wait_waits_out_the_buffer_before_restoring(tmp_path, monkeypatch):

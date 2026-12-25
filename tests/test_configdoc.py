@@ -120,3 +120,20 @@ def test_echo_url_is_required_only_without_peer():
     row = next(line for line in table(cfg.EchoConfig, _links()).splitlines() if line.startswith("| `url` |"))
     assert row.split("|")[3].strip() == "required unless `peer` is set", row
     assert "required unless `peer` is set" in DOC.read_text()
+
+
+def test_mask_url_is_required_only_without_the_suite_url():
+    # channels.mask.url may be left out: ARGUS_MASK_URL fills it. The table must not call it plainly required.
+    row = next(line for line in table(MaskConfig, _links()).splitlines() if line.startswith("| `url` |"))
+    assert row.split("|")[3].strip() == "required unless `ARGUS_MASK_URL` is set", row
+    assert "required unless `ARGUS_MASK_URL` is set" in DOC.read_text()
+
+
+def test_mask_token_env_documents_the_plain_http_allow_list():
+    from argus_scout.configdoc import describe
+
+    text = describe(MaskConfig, "token_env", MaskConfig.model_fields["token_env"])
+    assert "ARGUS_PLAIN_HTTP_KEY_HOSTS" in text
+    echo = describe(cfg.EchoConfig, "token_env", cfg.EchoConfig.model_fields["token_env"])
+    assert "ARGUS_PLAIN_HTTP_KEY_HOSTS" in echo
+    assert text in DOC.read_text()

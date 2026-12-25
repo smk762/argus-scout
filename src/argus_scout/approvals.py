@@ -24,9 +24,9 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import json
 import math
 import os
-import pickle
 import re
 import re._constants as _sre  # re's own parser and opcodes, to vet a rule's regex (see check_pattern)
 import select
@@ -409,9 +409,9 @@ def check_pattern(pattern: str) -> str:
 MATCH_BUDGET_S = 0.5
 _REPLY_MAX = 1_000_000
 
-# Framed pickles, not a shell: the pattern and the text are data. ``re`` itself has no step limit to hand it.
+# Framed JSON, not a shell: the pattern and the text are data. ``re`` itself has no step limit to hand it.
 _WORKER_SCRIPT = """
-import pickle, re, sys
+import json, re, sys
 
 def read_exact(stream, n):
     buf = bytearray()
@@ -430,13 +430,13 @@ while True:
     blob = read_exact(stdin, int.from_bytes(header, "big"))
     if blob is None:
         break
-    pattern, text, flags = pickle.loads(blob)
+    pattern, text, flags = json.loads(blob)
     try:
         found = re.search(pattern, text, flags) is not None
         reply = (True, found)
     except (re.error, OverflowError, RecursionError) as exc:
         reply = (False, type(exc).__name__, str(exc))
-    out = pickle.dumps(reply, protocol=pickle.HIGHEST_PROTOCOL)
+    out = json.dumps(reply, separators=(",", ":")).encode()
     stdout.write(len(out).to_bytes(4, "big") + out)
     stdout.flush()
 """
@@ -533,7 +533,7 @@ class _PatternWorker:
         proc = self._start()
         if proc.stdin is None or proc.stdout is None:
             raise RuntimeError("pattern search worker has no pipes")
-        blob = pickle.dumps((pattern, text, flags), protocol=pickle.HIGHEST_PROTOCOL)
+        blob = json.dumps((pattern, text, flags), separators=(",", ":")).encode()
         deadline = time.monotonic() + MATCH_BUDGET_S
         if not self._write_all(proc.stdin, len(blob).to_bytes(4, "big") + blob, deadline):
             return self._overrun(pattern, flags)
@@ -550,7 +550,12 @@ class _PatternWorker:
         payload = self._read_exact(proc.stdout, size, deadline)
         if payload is None:
             return self._overrun(pattern, flags)
-        reply = pickle.loads(payload)
+        try:
+            reply = json.loads(payload)
+        except json.JSONDecodeError:
+            return self._overrun(pattern, flags)
+        if not isinstance(reply, list) or not reply:
+            return self._overrun(pattern, flags)
         if reply[0]:
             return bool(reply[1])
         kind, message = reply[1], reply[2]

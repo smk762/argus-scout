@@ -217,6 +217,7 @@ def _cell(text: str) -> str:
 # A required field that another key can stand in for: its Default cell says so, since the bare "required" is wrong.
 _REQUIRED_UNLESS: dict[tuple[type, str], str] = {
     (cfg.EchoConfig, "url"): "required unless `peer` is set",
+    (MaskConfig, "url"): "required unless `ARGUS_MASK_URL` is set",
 }
 
 

@@ -140,7 +140,7 @@ Each reading is twelve instant queries against Prometheus, run together. `argus-
 | Condition | Raised when | Summary | Default severity |
 |---|---|---|---|
 | down | nothing answered for `down_for`, and Prometheus has watched it that long: no `/health` answer and no `/metrics` scrape, or the service is no longer a target | `lens on alpha is down` | `warning` |
-| degraded | `/health` has answered, but never `ok`, for `degraded_for` | `lens on alpha is not healthy` (the body says degraded or still starting) | `warning` |
+| degraded | `/health` has gone without an `ok` for `degraded_for` (it answered, but not `ok`) | `lens on alpha is not healthy` (the body says degraded or still starting) | `warning` |
 | version change | the service reports a version it did not report earlier within `deploy_window` | `lens on alpha changed version to 0.15.0` | `info` |
 | version skew | two hosts report different versions of the same peer | `lens runs different versions` (the body names them: `0.14.2 on beta, 0.15.0 on alpha`) | `notice` |
 
