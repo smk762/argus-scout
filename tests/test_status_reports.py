@@ -286,7 +286,10 @@ async def test_an_escalation_during_delivery_is_still_news_on_the_next_tick(stor
     clock.advance(minutes=5)
     again = (await status_cycle(store, PolicyFile(None), clock, inbox=inbox)()).report
     assert again is not None and again.meta["facts"]["events"] == ["e1"]
-    assert "critical" in again.text.lower() or "Disk 90% full" in again.text
+    assert first.meta["severity"] == "warning"
+    assert again.meta["severity"] == "critical"
+    assert "[critical]" in again.text
+    assert "[warning]" not in again.text
 
 
 async def test_a_recurrence_during_delivery_is_still_news_on_the_next_tick(store, write_file):

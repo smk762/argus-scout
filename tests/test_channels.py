@@ -473,16 +473,25 @@ def test_documented_verifier_loads_the_page_without_exec():
     """The documented snippet is what a receiver runs: it must not call exec or eval, including aliases."""
     tree = ast.parse(_documented_verifier_snippet())
     banned = {"exec", "eval"}
+    indirect = {"getattr", "__import__", "compile"}
+    builtins_names = {"builtins", "__builtins__"}
     for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and node.id in banned:
+        if isinstance(node, ast.Name) and node.id in banned | indirect | builtins_names:
             raise AssertionError(f"documented verifier uses {node.id}")
-        if isinstance(node, ast.Attribute) and node.attr in banned:
+        if isinstance(node, ast.Attribute) and node.attr in banned | indirect:
             raise AssertionError(f"documented verifier uses .{node.attr}")
-    loader = ast.parse(Path(__file__).read_text())
-    called = {
-        node.func.id for node in ast.walk(loader) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-    }
-    assert "exec" not in called
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name) and func.id in banned | indirect:
+                raise AssertionError(f"documented verifier calls {func.id}")
+            if isinstance(func, ast.Attribute) and func.attr in banned | indirect:
+                raise AssertionError(f"documented verifier calls .{func.attr}")
+        if isinstance(node, ast.Subscript):
+            value = node.value
+            if isinstance(value, ast.Name) and value.id in builtins_names:
+                raise AssertionError("documented verifier indexes builtins")
+            if isinstance(value, ast.Attribute) and value.attr in builtins_names:
+                raise AssertionError("documented verifier indexes builtins")
 
 
 async def test_the_documented_verifier_refuses_a_stale_altered_or_repeated_delivery():

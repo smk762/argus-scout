@@ -40,7 +40,6 @@ workflow's GitHub Release takes its notes from that section and fails without on
   cycle, and the two writes now commit together.
 - Snapcast: a cancel while waiting out `restore_delay` after a writer failure is reported as a cancel, not as the
   writer error.
-- Standing approvals: the pattern-search worker speaks JSON instead of pickle.
 - Docs: mask `url` and `token_env`, the suite degraded window, and HTTP budget caps now match the validators.
 - Standing approvals:
   - Titles that differ only in a combining mark, such as a Devanagari or Thai vowel sign, no longer match the same
@@ -62,6 +61,8 @@ workflow's GitHub Release takes its notes from that section and fails without on
   `services.echo.url` is shown as required only when `peer` is unset (#104).
 
 ### Security
+- Standing approvals: the pattern-search worker speaks JSON instead of pickle, so a reply on that pipe is no longer
+  unpickled.
 - Demo: `demo.sh` no longer puts the API token in curl's arguments, where other local users could read it, and builds
   its report request as proper JSON (#127).
 - The image is built with a pinned `uv` instead of `latest` (#112).
