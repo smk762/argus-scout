@@ -19,8 +19,8 @@ Families (all prefixed ``scout_``):
 - ``job_last_success_timestamp_seconds{job_name}`` (gauge): Unix time the job last finished cleanly.
 - ``job_running{job_name}`` (gauge): 1 while the job is running. The label is ``job_name``, not ``job``:
   Prometheus reserves ``job`` and ``instance`` for the scrape target.
-- ``deliveries_total{channel,result}`` (counter): delivery attempts recorded in the store, ``sent`` or ``failed``.
-- ``reports_total{kind,path,fallback_reason}`` (counter): reports in the store, by who wrote them (``llm`` or
+- ``deliveries{channel,result}`` (gauge): delivery attempts currently in the store, ``sent`` or ``failed``. Pruned rows drop out.
+- ``reports{kind,path,fallback_reason}`` (gauge): reports currently in the store, by who wrote them (``llm`` or
   ``template``) and why the template was used (empty for the model). Pruned reports drop out.
 - ``signal_rule_up{rule}`` (gauge): from the last analysis cycle, 1 if Prometheus answered the rule, 0 if it is
   unknown (an outage, a failed query, a skipped tariff rule). Unknown is never "clear". Empty until a cycle runs.
@@ -186,8 +186,10 @@ class ScoutCollector(Collector):
         yield verifications
 
     def _deliveries(self) -> Iterator[Metric]:
-        deliveries = CounterMetricFamily(
-            f"{PREFIX}_deliveries", "Delivery attempts per channel, by result.", labels=["channel", "result"]
+        deliveries = GaugeMetricFamily(
+            f"{PREFIX}_deliveries",
+            "Delivery attempts in the store per channel, by result.",
+            labels=["channel", "result"],
         )
         if self.store is not None:
             for (channel, ok), n in sorted(self.store.delivery_counts().items()):
@@ -195,7 +197,7 @@ class ScoutCollector(Collector):
         yield deliveries
 
     def _reports(self) -> Iterator[Metric]:
-        reports = CounterMetricFamily(
+        reports = GaugeMetricFamily(
             f"{PREFIX}_reports",
             "Reports in the store, by who wrote them and why the template was used.",
             labels=["kind", "path", "fallback_reason"],

@@ -167,6 +167,7 @@ NETWORK_MODULES = ("argus_cortex.net", "urllib.request", "http.client")
 
 
 DYNAMIC_IMPORTS = {"import_module", "__import__"}
+DYNAMIC_MODULES = {"importlib", "builtins", "__builtins__"}
 
 
 def network_imports(source: str) -> set[str]:
@@ -174,19 +175,103 @@ def network_imports(source: str) -> set[str]:
     and ``pkg.name``, so ``from argus_cortex import net`` is caught as well as ``import argus_cortex.net``.
 
     An import by name (``importlib.import_module``, ``__import__``) could load anything, so it fails closed: it is
-    reported as ``<import_module>`` or ``<__import__>`` whatever it names. The suite modules need neither."""
+    reported whatever it names, including aliased imports, references, ``importlib``/``builtins`` imports,
+    ``getattr``/``__dict__`` access on them, ``vars`` of those modules (or of ``sys``, or with no argument), any
+    ``globals``/``locals`` call, and ``sys.modules`` or ``__builtins__`` subscripts. The suite modules need none of
+    those.
+
+    ``from pkg import *`` brings in whatever ``pkg`` holds, so it counts as every network module under ``pkg``. A
+    relative import (``from .x import y``) names only argus_scout's own modules, none of which is a client listed
+    here, so it is recorded under its dotted name and matches nothing."""
     names: set[str] = set()
     dynamic: set[str] = set()
-    for node in ast.walk(ast.parse(source)):
+    tree = ast.parse(source)
+    # ``import sys as s`` still reaches sys.modules. Collected first: ast.walk does not promise visit order.
+    sys_names = {"sys"}
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            names |= {a.name for a in node.names}
+            for alias in node.names:
+                if alias.name == "sys":
+                    sys_names.add(alias.asname or alias.name)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                names.add(alias.name)
+                if alias.name.split(".")[0] in DYNAMIC_MODULES:
+                    dynamic.add(f"<{alias.name}>")
         elif isinstance(node, ast.ImportFrom):
-            module = node.module or ""
+            module = "." * node.level + (node.module or "")
             names |= {module} | {f"{module}.{a.name}" for a in node.names}
+            if any(a.name == "*" for a in node.names):
+                names |= {m for m in NETWORK_MODULES if m.startswith(module + ".")}
+            if module.split(".")[0] in DYNAMIC_MODULES:
+                dynamic.add(f"<{module}>")
+            if module == "sys" and any(a.name in {"modules", "*"} for a in node.names):
+                dynamic.add("<sys.modules>")
+            for alias in node.names:
+                if alias.name in DYNAMIC_IMPORTS:
+                    dynamic.add(f"<{alias.name}>")
+        elif isinstance(node, ast.Name) and node.id in DYNAMIC_IMPORTS:
+            dynamic.add(f"<{node.id}>")
+        elif isinstance(node, ast.Attribute):
+            if node.attr in DYNAMIC_IMPORTS:
+                dynamic.add(f"<{node.attr}>")
+            elif (
+                node.attr == "__dict__"
+                and isinstance(node.value, ast.Name)
+                and (node.value.id in DYNAMIC_MODULES or node.value.id in sys_names)
+            ):
+                dynamic.add(f"<{node.value.id}.__dict__>")
+            elif node.attr == "modules" and isinstance(node.value, ast.Name) and node.value.id in sys_names:
+                dynamic.add("<sys.modules>")
+        elif isinstance(node, ast.Subscript):
+            value = node.value
+            if isinstance(value, ast.Name) and value.id in DYNAMIC_MODULES:
+                dynamic.add(f"<{value.id}[]>")
+            elif (
+                isinstance(value, ast.Attribute)
+                and value.attr == "modules"
+                and isinstance(value.value, ast.Name)
+                and value.value.id in sys_names
+            ):
+                dynamic.add("<sys.modules[]>")
+            elif isinstance(value, ast.Call) and (
+                (isinstance(value.func, ast.Name) and value.func.id in {"globals", "locals"})
+                or (isinstance(value.func, ast.Attribute) and value.func.attr in {"globals", "locals"})
+            ):
+                dynamic.add("<namespace[]>")
         elif isinstance(node, ast.Call):
             func = node.func
             called = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
             if called in DYNAMIC_IMPORTS:
+                dynamic.add(f"<{called}>")
+            elif called == "getattr" and node.args:
+                target = node.args[0]
+                if isinstance(target, ast.Name) and target.id in DYNAMIC_MODULES:
+                    dynamic.add(f"<getattr:{target.id}>")
+                elif (
+                    len(node.args) >= 2
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value in DYNAMIC_IMPORTS
+                ):
+                    dynamic.add(f"<getattr:{node.args[1].value}>")
+                elif (
+                    len(node.args) >= 2
+                    and isinstance(target, ast.Name)
+                    and target.id in sys_names
+                    and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value == "modules"
+                ):
+                    dynamic.add("<getattr:sys.modules>")
+            elif called == "vars" and (
+                not node.args
+                or (
+                    isinstance(node.args[0], ast.Name)
+                    and (node.args[0].id in DYNAMIC_MODULES or node.args[0].id in sys_names)
+                )
+            ):
+                dynamic.add("<vars>")
+            elif called in {"globals", "locals"}:
                 dynamic.add(f"<{called}>")
     return dynamic | {
         n
@@ -222,12 +307,65 @@ def test_the_suite_modules_have_no_network_client_of_their_own():
         "import socket",
         'importlib.import_module("requests")',
         "from importlib import import_module\nimport_module(name)",
+        "from importlib import import_module as im\nim('httpx')",
+        "from builtins import __import__ as imp\nimp('httpx')",
+        'import importlib\ngetattr(importlib, "import_module")("httpx")',
+        'import importlib\nimportlib.__dict__["import_module"]("httpx")',
+        'getattr(__builtins__, "__import__")("socket")',
+        '__builtins__.__dict__["__import__"]("socket")',
         '__import__("urllib.request")',
+        'vars(importlib)["import_module"]("httpx")',
+        'vars(builtins)["__import__"]("socket")',
+        'vars(__builtins__)["__import__"]("socket")',
+        'globals()["__builtins__"]["__import__"]("socket")',
+        'sys.modules["importlib"].__dict__["import_module"]("httpx")',
+        'sys.modules["builtins"].__dict__["__import__"]("socket")',
+        '__builtins__["__import__"]("socket")',
     ],
 )
 def test_the_network_import_check_bites(source):
     assert network_imports(source)
     assert network_imports("from argus_cortex import peers\nfrom urllib.parse import urlsplit\nimport ast") == set()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'locals()["__builtins__"]["__import__"]("socket")',
+        'vars()["__builtins__"]["__import__"]("socket")',
+        'from sys import modules\nmodules["importlib"].__dict__["import_module"]("httpx")',
+        'from sys import modules as m\nm["builtins"].__dict__["__import__"]("socket")',
+        'sys.modules.get("importlib").__dict__["import_module"]("httpx")',
+        'import sys as s\ns.modules["importlib"].__dict__["import_module"]("httpx")',
+        'getattr(sys, "modules")["importlib"].__dict__["import_module"]("httpx")',
+        'getattr(s, "modules")["importlib"].__dict__["import_module"]("httpx")\nimport sys as s',
+        'vars(sys)["modules"]["importlib"].__dict__["import_module"]("httpx")',
+        'sys.__dict__["modules"]["importlib"].__dict__["import_module"]("httpx")',
+        'globals().get("__builtins__")["__import__"]("socket")',
+        '__builtins__.globals()["__import__"]("socket")',
+    ],
+)
+def test_namespace_reflection_cannot_slip_past_the_network_import_check(source):
+    """vars()/globals()/sys.modules are not the only spellings of the same lookup. Each of these still retrieves
+    ``import_module`` or ``__import__`` with no import statement the rest of the check would see."""
+    assert network_imports(source), source
+
+
+def test_an_unrelated_vars_or_sys_import_is_not_a_dynamic_import():
+    assert network_imports("import sys\nimport ast") == set()
+    assert network_imports("import sys as s\nimport ast") == set()
+    assert network_imports("from sys import argv\nimport ast") == set()
+    assert network_imports("modules = {}\nmodules['httpx'] = 1\nimport ast") == set()
+    assert network_imports("class P:\n    x = 1\nvars(P)\nimport ast") == set()
+
+
+def test_a_star_import_counts_as_every_network_module_under_its_package():
+    assert network_imports("from argus_cortex import *") == {"argus_cortex.net"}
+    assert network_imports("from urllib import *") == {"urllib.request"}
+    assert network_imports("from http import *") == {"http.client"}
+    assert network_imports("from httpx import *") == {"httpx", "httpx.*"}
+    # A star import from a package with no network module under it, and a relative import of scout's own modules.
+    assert network_imports("from argus_cortex.peers import *\nfrom . import net\nfrom .socket import x") == set()
 
 
 # --- states ----------------------------------------------------------------------------------------------------
@@ -336,7 +474,7 @@ async def test_events_for_down_degraded_version_change_and_skew():
     assert {k: [e.summary for e in v] for k, v in events.items()} == {
         "down": ["forge on alpha is down"],
         "health": ["curator on alpha is not healthy", "mask on alpha is not healthy"],
-        "version": ["lens on alpha changed version from 0.14.2 to 0.15.0"],
+        "version": ["lens on alpha changed version to 0.15.0"],
         "skew": ["lens runs different versions"],
     }
     assert events["skew"][0].body_md.endswith(": 0.14.2 on beta, 0.15.0 on alpha.")
@@ -351,6 +489,7 @@ async def test_events_for_down_degraded_version_change_and_skew():
     every = [e for found in events.values() for e in found]
     assert all(e.source == "suite" and e.event_id.startswith("suite:") for e in every)
     assert len({e.event_id for e in every}) == len(every)
+    assert events["version"][0].body_md == "Changed from 0.14.2. Seen within the last 1h."
     assert events["version"][0].payload == {
         "condition": "version",
         "peer": "lens",
@@ -469,7 +608,7 @@ async def test_poll_job_ingests_resolves_cleared_conditions_and_keeps_them_throu
     await job()  # the same reading again: refreshed, not duplicated
     assert sorted(e.summary for e in inbox.open()) == [
         "forge on alpha is down",
-        "lens on alpha changed version from 0.14.2 to 0.15.0",
+        "lens on alpha changed version to 0.15.0",
     ]
     prom.fail.add("*")  # Prometheus is out: the poll fails, and nothing is resolved on no information
     with pytest.raises(SourceError):
@@ -613,7 +752,7 @@ async def test_suite_report_never_asks_the_model():
 
 @pytest.fixture
 def api(tmp_path, monkeypatch):
-    monkeypatch.setenv("SCOUT_API_TOKEN", TOKEN)
+    monkeypatch.setenv("ARGUS_SCOUT_API_TOKEN", TOKEN)
     store = SqliteStore(tmp_path / "scout.db")
 
     def make(*, source: bool = True, **server):

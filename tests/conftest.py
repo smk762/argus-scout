@@ -6,6 +6,8 @@ from pathlib import Path
 import pytest
 from hypothesis import settings as _hyp
 
+from argus_scout.declared import CONFIG, SETTINGS
+
 # Property tests (hypothesis): CI runs a fixed set of examples, so a red run is the same run on a re-try and a green
 # one doesn't hide a flake behind luck; a local run explores new ones. HYPOTHESIS_PROFILE=deep hunts (thousands of
 # examples per test) when a parser, a pattern check or a lifecycle changes.
@@ -14,15 +16,16 @@ _hyp.register_profile("dev", deadline=None)
 _hyp.register_profile("deep", deadline=None, max_examples=3000)
 _hyp.load_profile(os.environ.get("HYPOTHESIS_PROFILE") or ("ci" if os.environ.get("CI") else "dev"))
 
-SUITE_URLS = ("ARGUS_XTTS_URL", "ARGUS_TTS_URL", "ARGUS_MASK_URL")
+DECLARED = tuple(name for setting in (CONFIG, *SETTINGS) for name in (setting.name, *setting.aliases))
 
 
 @pytest.fixture(autouse=True)
 def no_suite_settings(monkeypatch):
     """Tests never read a developer's suite settings file (``~/.config/argus/suite.env``) or the suite-wide service
-    URLs exported in their shell: a config that leaves a ``url`` out would otherwise validate on one machine only."""
+    URLs exported in their shell: a config that leaves a ``url`` out would otherwise validate on one machine only.
+    Nor any other declared setting, under its new name or its old one."""
     monkeypatch.setenv("ARGUS_ENV_FILE", "off")
-    for name in (*SUITE_URLS, "ARGUS_PEER", "ARGUS_BUILD"):
+    for name in (*DECLARED, "ARGUS_PEER", "ARGUS_BUILD"):
         monkeypatch.delenv(name, raising=False)
 
 

@@ -44,6 +44,8 @@ MAX_SLEEP = 60.0
 """The loop never sleeps longer than this, so a wall-clock jump (suspend, NTP step) is noticed promptly."""
 RUNNING_POLL = 1.0
 """While a job runs, the loop wakes this often, so the job's next slot (or retry) is computed soon after it ends."""
+CANCELLED = "cancelled"
+"""The ``last_error`` of a run that was cancelled mid-run (by :meth:`Scheduler.stop` after its grace timeout)."""
 
 
 class Trigger(Protocol):
@@ -248,11 +250,17 @@ class Scheduler:
         try:
             await job.func()
         except asyncio.CancelledError:
-            job.running = False
+            # Stopped mid-run: record it as a failed run (so it leaves a trace and is retried after retry_delay),
+            # then keep propagating the cancellation.
+            self._finish(job, started, error=CANCELLED)
             raise
         except Exception as exc:  # noqa: BLE001 — a failing job is counted and retried, never fatal
             error = f"{type(exc).__name__}: {exc}"
             log.exception("scheduler.job_failed", job=job.name)
+        self._finish(job, started, error=error)
+
+    def _finish(self, job: JobState, started: datetime, *, error: str | None) -> None:
+        """Count one run of ``job`` in its live state and the store, then mark it idle."""
         finished = self.clock()
         job.run_count += 1
         if error is None:

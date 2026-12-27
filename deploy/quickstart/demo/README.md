@@ -16,8 +16,10 @@ The demo sits on top of the quickstart in `deploy/quickstart` as two compose ove
 
 ```bash
 cd deploy/quickstart
+# Create the file mode 600 before the key is written. A later chmod leaves a window where umask 022 makes it 644.
+(umask 077 && touch demo/config/.env && chmod 600 demo/config/.env)
 echo 'ANTHROPIC_API_KEY=...' >> demo/config/.env  # gitignored; demo.sh adds the API token beside it
-chmod 600 demo/config/.env
+# If demo/config/.env already existed, confirm it is still mode 600: chmod 600 demo/config/.env
 ./demo/demo.sh up
 ./demo/demo.sh run
 
@@ -39,12 +41,15 @@ Then open:
   is watching the face, mask answers "not ready" and scout skips it. The text log still gets every report. For a
   recording you publish, keep to a cleared face (stock or synthetic), never a personal one.
 
-If a port is taken, move it: `SCOUT_PUBLISH`, `PROMETHEUS_PUBLISH`, `GRAFANA_PUBLISH`
-(for example `SCOUT_PUBLISH=127.0.0.1:18400`), and point the script at it with `SCOUT_URL`.
+If a port is taken, move it: `SCOUT_PUBLISH`, `PROMETHEUS_PUBLISH`
+(for example `SCOUT_PUBLISH=127.0.0.1:18400`), or `GRAFANA_PORT` (for example `GRAFANA_PORT=13000`; Grafana stays on
+`127.0.0.1` because it runs with anonymous Viewer), and point the script at scout with `SCOUT_URL`.
 The simulator stays on `127.0.0.1:9101` (its `/scenario/` control has no auth).
 
-`./demo/demo.sh reset` returns to the normal scenario. `./demo/demo.sh down` deletes the volumes and the demo's
-runtime files.
+`./demo/demo.sh reset` returns to the normal scenario. `./demo/demo.sh down` stops the stack, deletes its
+volumes, and removes the demo's runtime files: `demo/config/.voice`, `demo/config/scout.db*`,
+`demo/config/scout-reports.log*` and `demo/config/house/tariff.yaml`. It leaves `demo/config/.env` (the API
+key and the generated token) in place.
 
 ## The scenarios
 
@@ -77,7 +82,7 @@ approval and each template fallback.
 | Tariff rate | `scout_tariff_rate{period}` | scout, from the tariff file |
 | Signal rules | `scout_signal_rule_up{rule}`, `scout_signal_rule_hits{rule}` | scout's last analysis cycle |
 | Recommendations, approvals | `scout_recommendations{status}`, `scout_approvals_total{source}` | scout's store |
-| Reports, deliveries | `scout_reports_total{kind,path,fallback_reason}`, `scout_deliveries_total{channel,result}` | scout's store |
+| Reports, deliveries | `scout_reports{kind,path,fallback_reason}`, `scout_deliveries{channel,result}` | scout's store |
 | Model calls, jobs | `scout_usage_used`, `scout_usage_limit`, `scout_job_*` | scout |
 
 `tests/test_demo.py` fails if the dashboard or the demo's rules query a series that nothing publishes.

@@ -5,8 +5,8 @@
     - kind: webhook
       name: chat
       url: https://hooks.example/scout
-      token_env: SCOUT_CHAT_TOKEN       # optional: sent as "Authorization: Bearer <token>"
-      secret_env: SCOUT_CHAT_SECRET     # optional: HMAC-SHA256 key for X-Scout-Signature
+      token_env: ARGUS_SCOUT_CHAT_TOKEN  # optional: sent as "Authorization: Bearer <token>"
+      secret_env: ARGUS_SCOUT_CHAT_SECRET  # optional: HMAC-SHA256 key for X-Scout-Signature
       retries: 2                        # after a connection error, 408, 429 or 5xx; other 4xx are permanent
       backoff: 1.0                      # seconds before the first retry, doubling
       min_severity: notice

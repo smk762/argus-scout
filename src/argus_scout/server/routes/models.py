@@ -78,7 +78,7 @@ class DeployedBody(_Body):
 
 
 def _regex(value: str) -> str:
-    return check_pattern(value)  # valid, and not one that backtracks without end (it runs every cycle)
+    return check_pattern(value)  # valid, and not a shape the loader refuses; matching is time-budgeted
 
 
 TitlePattern = Annotated[

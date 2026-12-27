@@ -35,12 +35,14 @@ dc() { # shellcheck disable=SC2046
 say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 note() { printf '   %s\n' "$*"; }
 
-token() { sed -n 's/^SCOUT_API_TOKEN=//p' "$ENV_FILE"; }
+# The new name first, then the one a .env written before the rename has: the order scout reads them in.
+token() { for n in ARGUS_SCOUT_API_TOKEN SCOUT_API_TOKEN; do sed -n "s/^$n=\(.\)/\1/p" "$ENV_FILE"; done | sed -n 1p; }
 
 api() { # api METHOD PATH [JSON]
-  local args=(-fsS -X "$1" "$SCOUT$2" -H "Authorization: Bearer $(token)")
+  # The token reaches curl on stdin (-H @-), never in its arguments: those any local user can read from ps.
+  local args=(-fsS -X "$1" "$SCOUT$2" -H @-)
   [[ $# -ge 3 ]] && args+=(-H 'Content-Type: application/json' --data "$3")
-  curl "${args[@]}"
+  curl "${args[@]}" <<<"Authorization: Bearer $(token)"
 }
 
 # Recommendations matching an analyzer (and optionally status/severity), as "id revision status severity title".
@@ -76,9 +78,10 @@ scenario() {
 
 report() {
   note "asking scout for a report (the model if it can, the template if it can't) ..."
-  local no_llm=false
-  [[ -n "${NO_LLM:-}" ]] && no_llm=true
-  api POST /api/reports "{\"kind\": \"$REPORT_KIND\", \"deliver\": true, \"no_llm\": $no_llm}" | python3 -c '
+  local body # built by json.dumps: REPORT_KIND is the caller's text, and spliced in it could close the string
+  body="$(python3 -c 'import json, sys
+print(json.dumps({"kind": sys.argv[1], "deliver": True, "no_llm": bool(sys.argv[2])}))' "$REPORT_KIND" "${NO_LLM:-}")"
+  api POST /api/reports "$body" | python3 -c '
 import json, sys
 r = json.load(sys.stdin)
 report = r.get("report", r)
@@ -94,9 +97,9 @@ for line in report.get("text", "").splitlines():
 }
 
 ensure_env() {
-  [[ -f "$ENV_FILE" ]] && grep -q '^SCOUT_API_TOKEN=.' "$ENV_FILE" && return
+  [[ -f "$ENV_FILE" ]] && grep -Eq '^(ARGUS_)?SCOUT_API_TOKEN=.' "$ENV_FILE" && return
   umask 077
-  printf 'SCOUT_API_TOKEN=%s\n' "$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" >>"$ENV_FILE"
+  printf 'ARGUS_SCOUT_API_TOKEN=%s\n' "$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" >>"$ENV_FILE"
   note "wrote a random API token to demo/config/.env"
 }
 
@@ -118,7 +121,7 @@ cmd_up() {
   fi
   dc up -d --build
   say "Up"
-  note "Grafana:   http://${GRAFANA_PUBLISH:-127.0.0.1:3000}/d/scout-demo"
+  note "Grafana:   http://127.0.0.1:${GRAFANA_PORT:-3000}/d/scout-demo"
   note "Scout:     $SCOUT/wall"
   if [[ -f "$VOICE_MARK" ]]; then
     note "The face:  ${ARGUS_MASK_URL%/}/?face=stock-01   (click once to allow sound)"

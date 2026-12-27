@@ -60,5 +60,5 @@ server:
   host: 0.0.0.0
   port: 8400                      # published on loopback only
   read_only: false                # demo.sh approves and asks for reports; every write needs the token
-  token_env: SCOUT_API_TOKEN      # demo.sh writes a random one into .env on first run
+  token_env: ARGUS_SCOUT_API_TOKEN  # demo.sh writes a random one into .env on first run
   read_auth: false

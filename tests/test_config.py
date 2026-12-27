@@ -60,14 +60,14 @@ store:
 sources:
   - kind: webhook
     name: ci
-    token_env: SCOUT_CI_TOKEN
+    token_env: ARGUS_SCOUT_CI_TOKEN
   - kind: json_poll
     name: backups
     url: http://backups:8080/status/
     interval: 30
     items: jobs
     fields: {summary: message, severity: level}
-    auth_env: SCOUT_BACKUPS_AUTH
+    auth_env: ARGUS_SCOUT_BACKUPS_AUTH
 schedule:
   timezone: Europe/London
   briefings: [{kind: morning, at: "07:30"}]
@@ -88,7 +88,7 @@ services:
     assert poll.fields == {"summary": "message", "severity": "level"}
     assert config.schedule.briefings[0].at_time.hour == 7
     assert config.services.prometheus_url == "http://prometheus:9090"
-    assert config.secret_env_names() == ["SCOUT_API_TOKEN", "SCOUT_CI_TOKEN", "SCOUT_BACKUPS_AUTH"]
+    assert config.secret_env_names() == ["ARGUS_SCOUT_API_TOKEN", "ARGUS_SCOUT_CI_TOKEN", "ARGUS_SCOUT_BACKUPS_AUTH"]
 
 
 @pytest.mark.parametrize(
@@ -200,13 +200,13 @@ def test_a_secret_only_in_the_suite_file_resolves_as_cortex_auth_sees_it(tmp_pat
 
 
 def test_secrets_resolve_from_dotenv_and_never_appear(write_file, unset_env, monkeypatch):
-    unset_env("SCOUT_API_TOKEN", "SCOUT_LLM_KEY", "SCOUT_ALREADY_SET")
+    unset_env("ARGUS_SCOUT_API_TOKEN", "SCOUT_LLM_KEY", "SCOUT_ALREADY_SET")
     monkeypatch.setenv("SCOUT_ALREADY_SET", "from-environment")
     llm = '{backend: openai, base_url: "https://llm/v1", model: m, api_key_env: SCOUT_LLM_KEY}'
     path = write_file("scout.yaml", f"services:\n  llm: {llm}\n")
     write_file(
         ".env",
-        f"# comment\nSCOUT_API_TOKEN={SECRET}\nexport SCOUT_LLM_KEY='quoted value'\nSCOUT_ALREADY_SET=from-file\n",
+        f"# comment\nARGUS_SCOUT_API_TOKEN={SECRET}\nexport SCOUT_LLM_KEY='quoted value'\nSCOUT_ALREADY_SET=from-file\n",
     )
     config = load_config(path)
 
@@ -255,7 +255,7 @@ def test_init_writes_refuses_and_forces(tmp_path):
     result = runner.invoke(app, ["init", str(target)])
     assert result.exit_code == 0, result.output
     assert target.read_text() == STARTER.read_text()
-    assert "SCOUT_API_TOKEN=" in (target.parent / ".env.example").read_text()
+    assert "ARGUS_SCOUT_API_TOKEN=" in (target.parent / ".env.example").read_text()
 
     target.write_text("# my edits\n")
     result = runner.invoke(app, ["init", str(target)])
@@ -269,24 +269,24 @@ def test_init_writes_refuses_and_forces(tmp_path):
 
 
 def test_init_into_directory_then_check(tmp_path, unset_env):
-    unset_env("SCOUT_API_TOKEN")
+    unset_env("ARGUS_SCOUT_API_TOKEN")
     assert runner.invoke(app, ["init", str(tmp_path)]).exit_code == 0
     result = runner.invoke(app, ["check", "config", str(tmp_path / "scout.yaml")])
     assert result.exit_code == 0, result.output
     assert "heartbeat: not configured" in result.output
-    assert "secret SCOUT_API_TOKEN: unset" in result.output
+    assert "secret ARGUS_SCOUT_API_TOKEN: unset" in result.output
     assert "ok:" in result.output
 
 
 def test_check_config_checks_named_files(write_file, unset_env):
-    unset_env("SCOUT_API_TOKEN")
-    write_file(".env", f"SCOUT_API_TOKEN={SECRET}\n")
+    unset_env("ARGUS_SCOUT_API_TOKEN")
+    write_file(".env", f"ARGUS_SCOUT_API_TOKEN={SECRET}\n")
     files = "".join(f"  {kind}: {EXAMPLES / f'{kind}.yaml'}\n" for kind in ("heartbeat", "approvals", "tariff"))
     path = write_file("scout.yaml", f"files:\n{files}")
     result = runner.invoke(app, ["check", "config", str(path)])
     assert result.exit_code == 0, result.output
     assert "tariff: ok: plan" in result.output
-    assert "secret SCOUT_API_TOKEN: set" in result.output
+    assert "secret ARGUS_SCOUT_API_TOKEN: set" in result.output
     assert SECRET not in result.output
 
 

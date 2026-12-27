@@ -4,7 +4,7 @@
 Relative paths in it resolve against the config file's own directory, so a config directory can be moved
 or mounted anywhere.
 
-**Secrets never live in the YAML.** The file names an environment variable (``token_env: SCOUT_API_TOKEN``)
+**Secrets never live in the YAML.** The file names an environment variable (``token_env: ARGUS_SCOUT_API_TOKEN``)
 and :func:`resolve_secret` reads it from the process environment, else the suite settings file. :func:`load_config`
 first loads a ``.env`` file beside the config into the environment, without overriding variables that are already
 set, so a real environment wins over that file and both win over the suite file. Resolved values come back as :class:`~pydantic.SecretStr`
@@ -35,7 +35,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 from argus_cortex import settings
 from argus_cortex.fs import PathRefused, safe_join
+from argus_cortex.net import plaintext_credential_host
 from argus_cortex.peers import peer_env, peer_url
+from argus_cortex.settings import Setting
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -52,6 +54,7 @@ from pydantic import (
     model_validator,
 )
 
+from argus_scout.declared import secret_setting, shadowed
 from argus_scout.severity import Severity
 
 ENV_FILE = ".env"
@@ -235,8 +238,9 @@ class JsonPollSource(SourceSettings):
 
     kind: Literal["json_poll"]
     url: HttpUrl
-    """The status endpoint to GET. Only this scheme, host and port are allowed (a LAN address is fine); a redirect
-    to another host, port or scheme must pass the public-address rule."""
+    """The status endpoint to GET. Only this exact scheme, host and port are contacted, and a LAN address is fine for
+    it. A redirect is a separate request: one to this same origin is followed, but one to another host, port or
+    scheme must resolve to a public address. The LAN exemption does not apply to redirect targets."""
     interval: float = Field(default=60.0, gt=0, description="Seconds between polls.")
     items: str | None = None
     """Dotted path to the list of items in the response (``data.alerts``). Unset: the response is one item."""
@@ -709,6 +713,11 @@ class EchoConfig(_Section):
     speed: float | None = Field(default=None, gt=0, le=4)
     """Speaking rate (``1.0`` is normal). Part of the shared request, but reserved: no engine applies it yet, so it
     is sent only when set and changes nothing today."""
+    token_env: EnvName | None = None
+    """Env var holding an argus-echo consumer's token (one of its ``ECHO_CLONE_TOKENS``), sent as a bearer with each
+    synthesis. An engine speaks in an owned clone only for the consumer that made it, so this is that consumer's token.
+    Requires ``https``, ``http`` to loopback, or a host listed in ``ARGUS_PLAIN_HTTP_KEY_HOSTS``. Unset: no
+    Authorization header."""
     extra: Annotated[dict[str, Any], NullAsEmptyDict] = Field(default_factory=dict)
     """Engine-specific request fields, passed through (Miso: ``temperature``, ``topk``)."""
     format: Literal["pcm_s16le", "wav"] = "pcm_s16le"
@@ -735,6 +744,16 @@ class EchoConfig(_Section):
         if shadowed:
             raise ValueError(f"set {', '.join(shadowed)} as its own key, not under extra")
         return value
+
+    @model_validator(mode="after")
+    def _token_needs_tls_or_loopback(self) -> EchoConfig:
+        # A bearer token on plain http to a non-loopback host crosses the network in cleartext.
+        if self.token_env and (where := plaintext_credential_host(self.url)):
+            raise ValueError(
+                f"token_env requires https (or http to loopback); {where} is plain http: use https, or list the host in "
+                "ARGUS_PLAIN_HTTP_KEY_HOSTS"
+            )
+        return self
 
 
 class ServicesConfig(_Section):
@@ -804,7 +823,7 @@ class ServerConfig(_Section):
     ``Host`` is not an IP address, ``localhost`` or listed here is refused with a 400, so a DNS-rebinding page can't
     read the API. A name listed here is also trusted as a same-host ``Origin`` for writes. ``/health`` and
     ``/metrics`` answer any ``Host``."""
-    token_env: EnvName | None = "SCOUT_API_TOKEN"
+    token_env: EnvName | None = "ARGUS_SCOUT_API_TOKEN"
     """Env var holding the bearer token for write routes. Unset or empty means every write route is closed."""
     read_auth: bool = False
     """Require the same bearer token on the read API (``/api/*`` GETs and ``/wall``). Off by default: scout binds
@@ -884,6 +903,8 @@ class ScoutConfig(_Section):
             names += [getattr(channel, "token_env", None), getattr(channel, "secret_env", None)]
         if self.services.llm:
             names.append(self.services.llm.api_key_env)
+        if self.services.echo:
+            names.append(self.services.echo.token_env)
         return list(dict.fromkeys(n for n in names if n))
 
 
@@ -915,14 +936,17 @@ def parse_env_file(path: Path) -> dict[str, str]:
 def load_env_file(path: Path, environ: MutableMapping[str, str] | None = None) -> list[str]:
     """Load a ``.env`` file into the environment without overriding what is already set.
 
+    A variable already set under a declared setting's other name counts as set (``SCOUT_API_TOKEN`` in the real
+    environment keeps out the file's ``ARGUS_SCOUT_API_TOKEN``), or the file would win over the environment.
     Returns the names it set. A missing file is not an error.
     """
     environ = os.environ if environ is None else environ
     if not path.is_file():
         return []
+    present = set(environ)  # before the file: both names of one setting may be in it
     loaded = []
     for key, value in parse_env_file(path).items():
-        if key not in environ:
+        if not shadowed(key, present):
             environ[key] = value
             loaded.append(key)
     return loaded
@@ -932,13 +956,18 @@ def resolve_secret(env_name: str | None, environ: MutableMapping[str, str] | Non
     """The secret held in ``env_name``, or None when unnamed, unset or empty.
 
     From the process environment (which holds the ``.env`` beside the config once :func:`load_config` ran), else the
-    suite settings file, through ``argus_cortex.settings.get``: the same lookup argus-cortex's bearer auth makes, so
-    a token kept only in the suite file opens the write routes and the push route alike. An explicit ``environ`` is
-    read alone.
+    suite settings file, through ``argus_cortex.settings``: the same lookup argus-cortex's bearer auth makes, so
+    a token kept only in the suite file opens the write routes and the push route alike. A declared name is also read
+    under its old one (:func:`argus_scout.declared.secret_setting`). An explicit ``environ`` is read alone.
     """
     if not env_name:
         return None
-    value = settings.get(env_name) if environ is None else environ.get(env_name, "").strip()
+    declared = secret_setting(env_name)
+    if environ is not None:
+        names = (declared.name, *declared.aliases) if isinstance(declared, Setting) else (env_name,)
+        value = next((found for name in names if (found := environ.get(name, "").strip())), None)
+    else:
+        value = declared.get() if isinstance(declared, Setting) else settings.get(env_name)
     return SecretStr(value) if value else None
 
 

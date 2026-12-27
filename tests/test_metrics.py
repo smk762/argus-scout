@@ -224,12 +224,26 @@ def test_reports_are_counted_by_kind_path_and_fallback_reason(store, tmp_path):
     store.add_report("evening", NOW, "t", {})  # an old row without meta
     m = scrape(make_app(store, tmp_path))
     labels = lambda k, p, r: (("fallback_reason", r), ("kind", k), ("path", p))  # noqa: E731
-    assert m["scout_reports_total"] == {
+    assert m["scout_reports"] == {
         labels("morning", "llm", ""): 1,
         labels("status", "template", "error"): 2,
         labels("status", "template", "other"): 1,  # stored JSON never becomes a free-text label
         labels("evening", "", ""): 1,
     }
+
+
+def test_prunable_store_families_are_gauges_not_counters(store, tmp_path):
+    """``reports`` and ``deliveries`` are pruned by ``store.prune()``, so their store-row counts can decrease
+    and must be exported as gauges; unpruned audit/job counts remain counters."""
+    store.add_report("morning", NOW, "model text", {"path": "llm", "fallback_reason": None})
+    store.record_delivery("report:1", "text", ok=True, at=NOW)
+    with TestClient(make_app(store, tmp_path)) as client:
+        families = {f.name: f.type for f in text_string_to_metric_families(client.get("/metrics").text)}
+    assert families["scout_reports"] == "gauge"
+    assert families["scout_deliveries"] == "gauge"
+    assert families["scout_approvals"] == "counter"
+    assert families["scout_job_runs"] == "counter"
+    assert families["scout_job_errors"] == "counter"
 
 
 def test_signal_rules_report_unknown_as_down_never_as_clear():

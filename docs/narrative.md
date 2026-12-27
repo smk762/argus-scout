@@ -25,7 +25,7 @@ argus-scout deliver --config scout.yaml --latest                # send the newes
 ```
 
 ```bash
-curl -s -X POST localhost:8400/api/reports -H "Authorization: Bearer $SCOUT_API_TOKEN" \
+curl -s -X POST localhost:8400/api/reports -H "Authorization: Bearer $ARGUS_SCOUT_API_TOKEN" \
   -H 'Content-Type: application/json' -d '{"kind": "morning"}'     # store, deliver and return it
 ```
 

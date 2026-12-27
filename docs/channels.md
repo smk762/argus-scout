@@ -13,8 +13,8 @@ channels:
   - kind: webhook
     name: chat
     url: https://<HOOK_HOST>/scout
-    token_env: SCOUT_CHAT_TOKEN
-    secret_env: SCOUT_CHAT_SECRET
+    token_env: ARGUS_SCOUT_CHAT_TOKEN
+    secret_env: ARGUS_SCOUT_CHAT_SECRET
     min_severity: warning          # only reports about something at warning or worse
 ```
 
@@ -43,11 +43,13 @@ names its worst item), and it counts as `quiet_exempt` when any item in it is.
 
 ## How a message goes out
 
-- **Once per channel.** Each attempt is recorded in the store's `deliveries` table, which holds at most one
-  successful row per message and channel. Delivering the same report again (a retry, the CLI, a restart) skips
-  the channels that already have it. `--force` sends again.
+- **Once per channel.** Each attempt is recorded in the store's `deliveries` table, whose partial unique index
+  (`deliveries_sent`) allows at most one successful (`ok = 1`) row per message and channel. Delivering the same
+  report again (a retry, the CLI, a restart) skips the channels that already have it. `--force` sends again anyway;
+  when a forced send succeeds, the store records it with `INSERT OR IGNORE`, keeping the existing `ok` row so the
+  one-successful-row invariant still holds (a failed forced send still appends a failure row).
 - **Concurrently and in isolation.** Every channel runs at the same time under its own timeout. A channel that
-  fails, hangs or raises is logged, counted (`scout_deliveries_total{channel,result}` on `/metrics`) and
+  fails, hangs or raises is logged, counted (`scout_deliveries{channel,result}` on `/metrics`) and
   recorded as a failure. The other channels are unaffected, and the redelivery sweep (below) tries the failed
   channel again later.
 - **Voice follows the heartbeat policy.** Voice channels are a separate plugin kind. Scout synthesises speech
@@ -71,6 +73,7 @@ services:
     voice_clone_id: <CLONE_ID>     # a stored clone; or speaker: <SPEAKER> for a built-in one
     language: en
     format: pcm_s16le              # what voice channels receive: pcm_s16le or wav
+    token_env: ARGUS_SCOUT_ECHO_TOKEN  # optional: the token of the echo consumer that made the clone
 ```
 
 | Key | Default | Meaning |
@@ -82,6 +85,7 @@ services:
 | `language` | `en` | ISO code. Miso speaks English only. |
 | `instruction`, `voice_description`, `emotion` | unset | Qwen3-TTS only; other engines ignore them |
 | `speed` | unset | Speaking rate (`1.0` is normal, up to `4`). Reserved by echo's contract: no engine applies it yet. |
+| `token_env` | unset | Env var holding an echo consumer's token, sent as `Authorization: Bearer <token>` with each synthesis. See below. |
 | `extra` | `{}` | Engine-specific request fields, passed through (Miso: `temperature`, `topk`). A shared field (any key above that goes in the request) is refused here: set it as its own key. |
 | `format` | `pcm_s16le` | The audio voice channels receive: raw 16-bit little-endian PCM, or the same in a WAV container |
 | `timeout` | `60` | Seconds one synthesis may take with the model loaded |
@@ -103,6 +107,13 @@ services:
 
 A `url` in `scout.yaml` always wins. With neither a `url` nor the variable, or with a value that isn't an absolute
 http(s) URL, `check config` fails and names the variable. Miso has no suite-wide name: give its `url`.
+
+**A clone with an owner.** Echo speaks in a clone only for the consumer that made it (the name before the colon in
+echo's `ECHO_CLONE_TOKENS`); anyone else gets `422 Voice clone not found`. Scout makes no clones, so put the token of the
+consumer that did in the variable `token_env` names. A clone made before owners existed has none, and needs no token.
+The token is never sent over plain http unless the engine is on loopback or its host is listed in
+`ARGUS_PLAIN_HTTP_KEY_HOSTS`: otherwise `check config` fails. If the variable isn't set, nothing is sent and the
+failure is recorded.
 
 **Breaking change:** `services.echo_url` was replaced by `services.echo.url`. A config that still has
 `echo_url` is refused with a message saying so.
@@ -201,17 +212,28 @@ failure. Scout never sends the message without the credentials you configured.
 |---|---|
 | `Content-Type` | `application/json` |
 | `User-Agent` | `argus-scout/<version>` |
-| `X-Scout-Delivery` | The message's `delivery_id`. A message always carries the same id, so a receiver can drop repeats. |
+| `X-Scout-Delivery` | The message's `delivery_id`, the same value as in the body. A message always carries the same id, so a receiver can drop repeats. The header itself is not signed: see below. |
 | `X-Scout-Timestamp` | Unix seconds at send time |
 | `X-Scout-Signature` | Sent only with `secret_env`: `sha256=` followed by the hex HMAC-SHA256 of `<timestamp>.<raw body>` |
 
-To verify a signature, recompute it over the exact bytes you received and compare in constant time. Reject a
-timestamp that is too old.
+To verify a signature, recompute it over the exact bytes you received and compare in constant time. The signature
+covers the timestamp and the body, so neither can be changed without breaking it, but a captured request stays
+valid as it is. Two checks close that:
+
+- **Reject an old timestamp.** Five minutes suits the defaults. Scout signs a delivery when it sends it and its
+  retries reuse that timestamp, so allow more if you raise `retries`, `backoff` or `timeout`.
+- **Drop repeats by the body's `delivery_id`**, not by `X-Scout-Delivery`. The body is signed and the header is
+  not: someone replaying a request can change the header, but not the id in the body.
 
 ```python
-import hashlib, hmac
+import hashlib, hmac, json, time
+timestamp = request.headers["X-Scout-Timestamp"]  # body: the raw bytes of the request
 expected = "sha256=" + hmac.new(secret, timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
-ok = hmac.compare_digest(expected, request.headers["X-Scout-Signature"])
+ok = (
+    hmac.compare_digest(expected, request.headers["X-Scout-Signature"])
+    and abs(time.time() - int(timestamp)) <= 300
+    and json.loads(body)["delivery_id"] not in seen  # the ids you already took, kept at least as long as the window
+)
 ```
 
 ### Payload (`argus-scout.delivery`, schema version 1)
@@ -351,9 +373,9 @@ watching it. It uses mask's published agent contracts: HTTP `POST /push` by defa
 | `wait_ready` | `0` | Seconds to wait for a ready screen. `0` skips at once. |
 | `poll_interval` | `1` | Seconds between readiness checks while waiting |
 | `seed` | `0` | The idle layer's seed |
-| `token_env` | unset | Env var holding a bearer token, for a reverse proxy in front of mask. If it is set in the config but missing from the environment, nothing is sent. |
+| `token_env` | unset | Env var holding a bearer token, for a reverse proxy in front of mask. If it is set in the config but missing from the environment, nothing is sent and the delivery is recorded as a failure, as for a [webhook](#webhook): scout never pushes without the token you configured. |
 | `timeout` | `120` | Seconds the whole delivery may take. Mask answers a push when the speech ends. |
-| `transport` | `http` | `http` (`POST /push`) or `websocket` (the source socket, `ws://` or `wss://` from `url`). See below. |
+| `transport` | `http` | `http` (`POST /push`) or `websocket` (the source socket; `url` stays `http(s)://` and the socket is `ws://` for `http`, `wss://` for `https`). See below. |
 | `cloned_voice_consented` | `false` | websocket only: your attestation that a cloned voice's owner consented. Mask displays that claim. Unset, cloned speech is skipped. See below. |
 | `allow_cloned_voice` | `false` | http only: push speech in a cloned voice with no disclosure. Not recommended: see below. |
 

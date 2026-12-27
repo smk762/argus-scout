@@ -36,7 +36,7 @@ PARAMS = {"source": "hook", "event_id": "e1", "rec_id": "r1", "rule_id": "api-no
 
 @pytest.fixture(autouse=True)
 def tokens(monkeypatch):
-    monkeypatch.setenv("SCOUT_API_TOKEN", TOKEN)
+    monkeypatch.setenv("ARGUS_SCOUT_API_TOKEN", TOKEN)
     monkeypatch.setenv("OWN_TOKEN", OWN_TOKEN)
 
 
@@ -116,7 +116,7 @@ def test_walker_flags_missing_guards_and_unseeable_routes(tmp_path):
 
 
 def test_no_token_configured_refuses_every_write(store, tmp_path, monkeypatch):
-    monkeypatch.delenv("SCOUT_API_TOKEN")
+    monkeypatch.delenv("ARGUS_SCOUT_API_TOKEN")
     with scout_client(make_app(store, tmp_path)) as client:
         for method, path in write_routes(client.app):
             response = client.request(method, path, headers=AUTH, json={"by": "me"})
@@ -273,7 +273,7 @@ def test_read_auth_closes_the_read_api(store, tmp_path, monkeypatch):
         # Liveness and scrape targets stay open.
         assert client.get("/health").status_code == 200
         assert client.get("/metrics").status_code == 200
-        monkeypatch.delenv("SCOUT_API_TOKEN")
+        monkeypatch.delenv("ARGUS_SCOUT_API_TOKEN")
         assert client.get("/wall", headers=AUTH).status_code == 503  # fails closed
 
 

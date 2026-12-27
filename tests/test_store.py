@@ -171,6 +171,26 @@ def test_mark_announced_drives_reannounce(store):
     assert reannounce_due([got], policy, now=T0 + timedelta(seconds=interval))
 
 
+def test_mark_announced_refuses_a_changed_fingerprint_or_announce_stamp(store):
+    store.upsert_event(event(), now=T0)
+    first = store.get_event("nas", "disk-1")
+    store.upsert_event(event(severity="critical"), now=T0 + timedelta(seconds=1))
+    assert (
+        store.mark_announced(
+            "nas", "disk-1", at=T0, fingerprint=first.fingerprint, last_broadcast_at=first.last_broadcast_at
+        )
+        is False
+    )
+    assert store.get_event("nas", "disk-1").last_broadcast_at is None
+    current = store.get_event("nas", "disk-1")
+    assert (
+        store.mark_announced(
+            "nas", "disk-1", at=T0, fingerprint=current.fingerprint, last_broadcast_at=current.last_broadcast_at
+        )
+        is True
+    )
+
+
 def test_datetimes_normalised_to_utc(store):
     local = datetime(2026, 3, 1, 14, 0, tzinfo=timezone(timedelta(hours=2)))
     store.upsert_event(event(), now=local)
@@ -445,20 +465,26 @@ def test_resolved_column_migration_keeps_open_events_open(tmp_path):
     """A database from before ``resolved_at``: its events stay open, and resolving one never touches the ack."""
     db = tmp_path / "old.db"
     before = MIGRATIONS.index(next(m for m in MIGRATIONS if "resolved_at" in m))
-    columns = (
-        "source, event_id, fingerprint, severity, generated_at, expires_at, first_seen, last_seen, seen_count,"
-        " acked_at, acked_by, last_announced_at, broadcast_count, data"
-    )
+    assert before == 5
     with SqliteStore(db) as s:  # the legacy rows: one open, one acked
         s.upsert_event(event("a"), now=T0)
         s.upsert_event(event("k", summary="kept"), now=T0)
         s.ack_event("nas", "k", "someone", at=T0)
     conn = sqlite3.connect(db)
-    legacy = conn.execute(f"SELECT {columns} FROM events").fetchall()
+    legacy = conn.execute(
+        "SELECT source, event_id, fingerprint, severity, generated_at, expires_at, first_seen, last_seen,"
+        " seen_count, acked_at, acked_by, last_announced_at, broadcast_count, data FROM events"
+    ).fetchall()
     conn.execute("DROP TABLE events")  # rebuild at the pre-resolved_at schema, rows and all
     conn.executescript(MIGRATIONS[0].split("CREATE TABLE recommendations")[0])
-    conn.executemany(f"INSERT INTO events ({columns}) VALUES ({', '.join('?' * 14)})", legacy)
-    conn.execute(f"PRAGMA user_version = {before}")
+    conn.executemany(
+        "INSERT INTO events"
+        " (source, event_id, fingerprint, severity, generated_at, expires_at, first_seen, last_seen,"
+        " seen_count, acked_at, acked_by, last_announced_at, broadcast_count, data)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        legacy,
+    )
+    conn.execute("PRAGMA user_version = 5")
     conn.commit()
     conn.close()
     with SqliteStore(db) as s:

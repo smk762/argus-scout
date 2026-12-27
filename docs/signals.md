@@ -222,7 +222,9 @@ Each analysis cycle hands the rules' hits to the recommendation engine. For each
   the hit is *cooling* and raises nothing, unless it is more severe than that proposal was.
 - **Expiry.** A proposal is retired, with the reason in its audit trail, when its rule was evaluated and the
   instance has been absent for more than `clear_after` (an hour by default), or when it's past its expiry
-  (`expires_after`, default 7 days after the signal was last seen). Approved recommendations are left alone.
+  (`expires_after`, default 7 days after the signal was last seen). Approved recommendations are left alone, with
+  one exception: a standing-approved one that escalates past a guardrail is retired
+  (see [Standing approvals](#standing-approvals), "Never high-impact or critical").
 - **Unknown is not clear.** If Prometheus can't answer a rule's query, the rule is *unknown* for that cycle: its
   pending clocks are kept, it yields nothing, and the engine doesn't read its silence as the condition clearing.
   The clearing clock restarts after it: a proposal clears only after `clear_after` of answered silence since the
@@ -238,13 +240,18 @@ matching proposal to `approved` and records the rule's id. It matches on `analyz
 `*`), optional `title_pattern` and `action_pattern` regexes, `max_impact` (`low` default, or `medium`) and
 `min_confidence` (`medium` default). `scope: until` with `expires_at` makes a rule temporary. A rule must name an
 analyzer (`*` included) or a pattern: a rule with neither, such as one whose keys are misspelt, is refused rather
-than read as "approve every low-impact proposal". A pattern that repeats a repeat (`(a+)+`, `(\w+\s?)*`) is
-refused too: it runs on every proposal, and can backtrack for exponential time.
+than read as "approve every low-impact proposal". A pattern that repeats a repeat (`(a+)+`, `(\w+\s?)*`), or an
+alternation with overlapping branches inside one (`(a|aa)+`), is refused when the rule is loaded. That refusal is a
+shape heuristic, not a guarantee: other forms, such as overlapping quantified groups, still load and run on every
+proposal. Matching is what is bounded. Each search runs under a time budget (`pattern_search`); one that overruns is
+abandoned and does not match, so a rule cannot stall the analysis cycle. The budget limits runtime cost. It is not
+a complete ReDoS check.
 
 Two guardrails no rule can override, both enforced by tests:
 
 - **Never past `approved`.** An approval is a decision, not an action. Nothing in scout deploys, dispatches or
-  executes a recommendation, and there is no route that marks one deployed. Carrying it out is a person's job.
+  executes a recommendation. After a person carries one out they record it with
+  `POST /api/recommendations/{id}/deployed`; scout itself never sets `deployed`. Carrying it out is a person's job.
 - **Never high-impact or critical.** A proposal whose `impact` reads as high (`high`, `critical`, `major`,
   `significant`, `severe`), or that was raised from a critical signal, is never auto-approved, whatever the rules
   say. It waits for a person. That holds after approval too: when a standing-approved recommendation escalates to
@@ -262,5 +269,6 @@ Rules come from two places, both listed by `GET /api/approvals/rules` with their
 
 People approve and reject through the API (`POST /api/recommendations/{id}/approve` or `/reject`, with `by` and
 an optional `reason`); see [api.md](api.md). The lifecycle is draft, then proposed, then approved, rejected or
-retired, with every transition in the audit trail (`GET /api/recommendations/{id}`). `deployed` exists in the
-model for a person to record later; nothing in scout sets it.
+retired, with every transition in the audit trail (`GET /api/recommendations/{id}`). A person records
+`deployed` through `POST /api/recommendations/{id}/deployed` (see [After deploy](api.md#after-deploy)); scout
+itself never sets it.

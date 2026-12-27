@@ -342,7 +342,12 @@ async def test_snapcast_sets_volume_and_stream_then_restores_them(tmp_path):
     reader.opened.wait(5)
     async with FakeSnapserver() as snap:
         cfg = snap_cfg(
-            fifo, control=f"tcp://127.0.0.1:{snap.port}", stream="scout", groups=["g1"], volume=70, restore_delay=0
+            fifo,
+            control=f"tcp://127.0.0.1:{snap.port}",
+            stream="scout",
+            groups=["g1"],
+            volume=70,
+            restore_delay=0,
         )
         result = await SnapcastChannel(cfg).play(speech(), message())
     reader.join(10)
@@ -415,7 +420,12 @@ async def test_a_restore_call_that_raises_anything_still_restores_the_rest(tmp_p
     monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
     channel = SnapcastChannel(
         snap_cfg(
-            tmp_path / "x.fifo", control="tcp://snap:1705", stream="scout", groups=["g1"], volume=70, restore_delay=0
+            tmp_path / "x.fifo",
+            control="tcp://snap:1705",
+            stream="scout",
+            groups=["g1"],
+            volume=70,
+            restore_delay=0,
         )
     )
     channel.rpc = SimpleNamespace(call=call)
@@ -444,7 +454,12 @@ async def test_a_cancel_during_the_restore_still_sends_every_revert(tmp_path, mo
     monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
     channel = SnapcastChannel(
         snap_cfg(
-            tmp_path / "x.fifo", control="tcp://snap:1705", stream="scout", groups=["g1"], volume=70, restore_delay=0
+            tmp_path / "x.fifo",
+            control="tcp://snap:1705",
+            stream="scout",
+            groups=["g1"],
+            volume=70,
+            restore_delay=0,
         )
     )
     channel.rpc = SimpleNamespace(call=call)
@@ -682,20 +697,33 @@ async def test_mask_bearer_token_from_env_and_refusal_without_it():
     fake = FakeMask(mask_health(screens=READY))
     # token_env requires https (or http to loopback); the helper's default URL is plain http to a LAN name.
     await mask_channel(
-        fake, url="https://mask:8000", token_env="SCOUT_MASK_TOKEN", environ={"SCOUT_MASK_TOKEN": "s3cret"}
+        fake, url="https://mask:8000", token_env="ARGUS_SCOUT_MASK_TOKEN", environ={"ARGUS_SCOUT_MASK_TOKEN": "s3cret"}
     ).play(speech(), message())
     assert {r.headers["authorization"] for r in fake.requests} == {"Bearer s3cret"}
     unset = FakeMask(mask_health(screens=READY))
-    with pytest.raises(ChannelError, match="SCOUT_MASK_TOKEN is not set"):
-        await mask_channel(unset, url="https://mask:8000", token_env="SCOUT_MASK_TOKEN").play(speech(), message())
+    with pytest.raises(ChannelError, match="ARGUS_SCOUT_MASK_TOKEN is not set"):
+        await mask_channel(unset, url="https://mask:8000", token_env="ARGUS_SCOUT_MASK_TOKEN").play(speech(), message())
     assert unset.requests == []
     with pytest.raises(ValidationError, match="token_env requires https"):
-        MaskConfig(kind="mask", name="face", url="http://mask:8000", face="holly", token_env="SCOUT_MASK_TOKEN")
+        MaskConfig(kind="mask", name="face", url="http://mask:8000", face="holly", token_env="ARGUS_SCOUT_MASK_TOKEN")
     assert (
         MaskConfig(
-            kind="mask", name="face", url="http://127.0.0.1:8000", face="holly", token_env="SCOUT_MASK_TOKEN"
+            kind="mask", name="face", url="http://127.0.0.1:8000", face="holly", token_env="ARGUS_SCOUT_MASK_TOKEN"
         ).token_env
-        == "SCOUT_MASK_TOKEN"
+        == "ARGUS_SCOUT_MASK_TOKEN"
+    )
+
+
+def test_mask_token_accepts_a_listed_plain_http_host(monkeypatch):
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    with pytest.raises(ValidationError, match="token_env requires https"):
+        MaskConfig(kind="mask", name="face", url="http://mask:8000", face="holly", token_env="ARGUS_SCOUT_MASK_TOKEN")
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "mask:8000")
+    assert (
+        MaskConfig(
+            kind="mask", name="face", url="http://mask:8000", face="holly", token_env="ARGUS_SCOUT_MASK_TOKEN"
+        ).token_env
+        == "ARGUS_SCOUT_MASK_TOKEN"
     )
 
 
@@ -989,3 +1017,116 @@ async def test_a_cancelled_play_waits_out_the_buffer_before_restoring(tmp_path, 
         await play
     assert rpc.percent == 30  # restored all the same
     assert restored_at and restored_at[0] - cancelled_at >= 0.25
+
+
+async def test_a_failed_writer_waits_out_the_buffer_before_restoring(tmp_path, monkeypatch):
+    """If ``play_into_fifo`` raises partway through (e.g. broken pipe or stall), snapserver may still be playing
+    buffered audio: wait ``restore_delay`` before reverting snapserver settings, just like cancellation does."""
+    rpc, restored_at = StatefulRpc(), []
+    real_call = rpc.call
+
+    async def call(method, params=None):
+        if method == "Client.SetVolume" and params["volume"]["percent"] == 30:
+            restored_at.append(time.monotonic())
+        return await real_call(method, params)
+
+    rpc.call = call
+    failed_at: list[float] = []
+
+    def failing_play(cfg, data, duration, stop=None):
+        failed_at.append(time.monotonic())
+        raise ChannelError("the FIFO's reader went away mid-speech")
+
+    monkeypatch.setattr(snapcast_module, "play_into_fifo", failing_play)
+    channel = SnapcastChannel(snap_cfg(tmp_path / "x.fifo", control="tcp://snap:1705", volume=70, restore_delay=0.3))
+    channel.rpc = rpc
+    with pytest.raises(ChannelError, match="mid-speech"):
+        await channel.play(speech(), message())
+    assert rpc.percent == 30  # restored all the same
+    assert failed_at and restored_at and restored_at[0] - failed_at[0] >= 0.25
+
+
+async def test_a_cancel_during_the_failed_writer_buffer_wait_is_not_swallowed(tmp_path, monkeypatch):
+    """A cancel while waiting out restore_delay after a writer failure must surface as CancelledError, not as the
+    writer error: swallowing it would let a shutdown look like an ordinary delivery failure."""
+    rpc = StatefulRpc()
+
+    def failing_play(cfg, data, duration, stop=None):
+        raise ChannelError("the FIFO's reader went away mid-speech")
+
+    monkeypatch.setattr(snapcast_module, "play_into_fifo", failing_play)
+    channel = SnapcastChannel(snap_cfg(tmp_path / "x.fifo", control="tcp://snap:1705", volume=70, restore_delay=0.4))
+    channel.rpc = rpc
+    play = asyncio.create_task(channel.play(speech(), message()))
+    await asyncio.sleep(0.05)
+    play.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await play
+    assert rpc.percent == 30  # finally still restored
+
+
+async def test_a_play_cancelled_during_the_buffer_wait_waits_out_the_buffer_before_restoring(tmp_path, monkeypatch):
+    """When a play is cancelled after the writer finishes, while waiting for snapcast's buffer to drain, the
+    volume/stream restore must still wait out the buffer delay so the tail isn't heard at the restored volume."""
+    import threading
+
+    rpc, entered, restored_at = StatefulRpc(), threading.Event(), []
+    real_call = rpc.call
+
+    async def call(method, params=None):
+        if method == "Client.SetVolume" and params["volume"]["percent"] == 30:
+            restored_at.append(time.monotonic())
+        return await real_call(method, params)
+
+    rpc.call = call
+
+    def fake_play(cfg, data, duration, stop=None):
+        entered.set()
+        return time.monotonic() - duration
+
+    monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
+    channel = SnapcastChannel(snap_cfg(tmp_path / "x.fifo", control="tcp://snap:1705", volume=70, restore_delay=0.35))
+    channel.rpc = rpc
+    play = asyncio.create_task(channel.play(speech(), message()))
+    assert await asyncio.to_thread(entered.wait, 2)
+    await asyncio.sleep(0.05)
+    cancelled_at = time.monotonic()
+    play.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await play
+    assert rpc.percent == 30  # restored all the same
+    assert restored_at and restored_at[0] - cancelled_at >= 0.25
+
+
+async def test_a_second_cancel_during_the_buffer_wait_cuts_it_short(tmp_path, monkeypatch):
+    """A second cancel while waiting out the buffer cuts the wait short and restores immediately."""
+    import threading
+
+    rpc, entered, restored_at = StatefulRpc(), threading.Event(), []
+    real_call = rpc.call
+
+    async def call(method, params=None):
+        if method == "Client.SetVolume" and params["volume"]["percent"] == 30:
+            restored_at.append(time.monotonic())
+        return await real_call(method, params)
+
+    rpc.call = call
+
+    def fake_play(cfg, data, duration, stop=None):
+        entered.set()
+        return time.monotonic() - duration
+
+    monkeypatch.setattr(snapcast_module, "play_into_fifo", fake_play)
+    channel = SnapcastChannel(snap_cfg(tmp_path / "x.fifo", control="tcp://snap:1705", volume=70, restore_delay=1.0))
+    channel.rpc = rpc
+    play = asyncio.create_task(channel.play(speech(), message()))
+    assert await asyncio.to_thread(entered.wait, 2)
+    await asyncio.sleep(0.05)
+    first_cancel = time.monotonic()
+    play.cancel()
+    await asyncio.sleep(0.05)
+    play.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await play
+    assert rpc.percent == 30
+    assert restored_at and restored_at[0] - first_cancel < 0.5

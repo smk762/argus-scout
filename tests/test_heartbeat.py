@@ -235,6 +235,18 @@ def test_a_bad_source_min_severity_keeps_the_threshold_that_applied_without_it(t
     assert apply_overrides(base, {"sources": {"ci": {"min_severity": None}}}).sources["ci"].min_severity is None
 
 
+@pytest.mark.parametrize("typo", ["Hgh", "loud", 3])
+@pytest.mark.parametrize("wildcard_first", [False, True])
+def test_the_wildcard_applies_in_either_order_the_file_lists_it(typo, wildcard_first):
+    ci = {"ci": {"min_severity": typo}}
+    star = {"*": {"min_severity": "warning"}}
+    sources = {**star, **ci} if wildcard_first else {**ci, **star}
+    wild = apply_overrides(HeartbeatPolicy(), {"sources": sources})
+    assert wild.sources["ci"].min_severity == "warning"
+    decision = explain(event(source="ci", severity="notice"), wild, now=NOW, quiet=False)
+    assert not decision.report and decision.rule == "sources.ci.min_severity=warning"
+
+
 def test_a_partial_source_entry_changes_only_the_keys_it_gives():
     base = apply_overrides(HeartbeatPolicy(), {"sources": {"nas": {"channel": "text", "min_severity": "warning"}}})
     tightened = apply_overrides(base, {"sources": {"nas": {"min_severity": "critical"}}})

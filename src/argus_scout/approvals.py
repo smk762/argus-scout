@@ -22,10 +22,18 @@ Guardrails, which no rule can override:
 
 from __future__ import annotations
 
+import atexit
+import contextlib
+import json
 import math
+import os
 import re
 import re._constants as _sre  # re's own parser and opcodes, to vet a rule's regex (see check_pattern)
+import select
+import subprocess
+import sys
 import threading
+import time
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -54,9 +62,14 @@ def normalise_title(title: str) -> str:
 
     ASCII-only stripping made ``Über alert`` and ``ber alert`` the same key, and turned
     CJK/Cyrillic titles into ``\"\"``. An all-punctuation title still normalises to ``\"\"``.
+
+    Combining marks (category M) are kept with their letter: NFKC has no single character for a Devanagari or Thai
+    vowel sign, and dropping it made ``कि`` and ``का`` the same key.
     """
     text = unicodedata.normalize("NFKC", title).casefold()
-    return " ".join("".join(ch if ch.isalnum() else " " for ch in text).split())
+    return " ".join(
+        "".join(ch if ch.isalnum() or unicodedata.category(ch).startswith("M") else " " for ch in text).split()
+    )
 
 
 _HIGH_IMPACT = r"high|critical|major|significant|severe"
@@ -99,6 +112,223 @@ def guardrail_block(rec: Recommendation) -> str | None:
 # splits its input O(n^2) ways, ``(a+){1,30}`` about as many ways as ``(a+)+``.
 _MAX_OUTER_REPEATS = 3
 
+# Code points every pair of first-character matchers is tried against, besides the ones the pair itself names
+# (:func:`_collect_codes`): Latin as far as IPA, where a rule's pattern nearly always lives, and one each of the kinds
+# a category or a negated class reaches beyond it (a Greek letter, a non-ASCII digit, a wide space, a line separator,
+# a CJK character, one outside the BMP, the last code point).
+_SAMPLE_CODES = (*range(0x250), 0x03B1, 0x0663, 0x2003, 0x2028, 0x4E2D, 0x1F600, sys.maxunicode)
+
+# A first-character matcher for an element this walker can't read (a backreference): it may match anything.
+_ANYTHING: tuple[Any, Any] = (None, None)
+
+
+def _matches_category(cat: Any, code: int) -> bool:
+    try:
+        ch = chr(code)
+    except (ValueError, OverflowError):
+        return False
+    if cat == getattr(_sre, "CATEGORY_DIGIT", None):
+        return ch.isdigit()
+    if cat == getattr(_sre, "CATEGORY_NOT_DIGIT", None):
+        return not ch.isdigit()
+    if cat == getattr(_sre, "CATEGORY_SPACE", None):
+        return ch.isspace()
+    if cat == getattr(_sre, "CATEGORY_NOT_SPACE", None):
+        return not ch.isspace()
+    if cat == getattr(_sre, "CATEGORY_WORD", None):
+        return ch.isalnum() or ch == "_"
+    if cat == getattr(_sre, "CATEGORY_NOT_WORD", None):
+        return not (ch.isalnum() or ch == "_")
+    if cat == getattr(_sre, "CATEGORY_LINEBREAK", None):
+        return code in (10, 11, 12, 13, 0x85, 0x2028, 0x2029)
+    if cat == getattr(_sre, "CATEGORY_NOT_LINEBREAK", None):
+        return code not in (10, 11, 12, 13, 0x85, 0x2028, 0x2029)
+    return False
+
+
+def _matcher_matches_code(op: Any, av: Any, code: int) -> bool:
+    try:
+        ch = chr(code)
+    except (ValueError, OverflowError):
+        return False
+    folded = ch.casefold()
+    if op is _sre.LITERAL:
+        try:
+            lit_ch = chr(av)
+        except (ValueError, OverflowError):
+            return code == av
+        return code == av or folded == lit_ch.casefold()
+    if op is _sre.NOT_LITERAL:
+        try:
+            lit_ch = chr(av)
+        except (ValueError, OverflowError):
+            return code != av
+        return code != av and folded != lit_ch.casefold()
+    if op is _sre.ANY:
+        return code != 10
+    if op is _sre.IN:
+        negate = False
+        items = av
+        if items and items[0][0] is getattr(_sre, "NEGATE", None):
+            negate = True
+            items = items[1:]
+        matched = False
+        for in_op, in_av in items:
+            if in_op is _sre.LITERAL:
+                try:
+                    lit_ch = chr(in_av)
+                except (ValueError, OverflowError):
+                    if code == in_av:
+                        matched = True
+                        break
+                    continue
+                if code == in_av or folded == lit_ch.casefold():
+                    matched = True
+                    break
+            elif in_op is getattr(_sre, "RANGE", None):
+                low, high = in_av
+                if low <= code <= high:
+                    matched = True
+                    break
+                for f in folded:
+                    if low <= ord(f) <= high:
+                        matched = True
+                        break
+                if matched:
+                    break
+            elif in_op is getattr(_sre, "CATEGORY", None):
+                if _matches_category(in_av, code):
+                    matched = True
+                    break
+        return not matched if negate else matched
+    return False
+
+
+def _case_variants(code: int) -> set[int]:
+    """``code`` and every code point its character lowers, uppers or case-folds to. One character can become
+    several (``İ`` lowers to two, ``ß`` uppers to ``SS``); each is kept, since a candidate too many costs nothing."""
+    codes = {code}
+    for variant in (chr(code).lower(), chr(code).upper(), chr(code).casefold()):
+        codes.update(ord(ch) for ch in variant)
+    return codes
+
+
+def _collect_codes(op: Any, av: Any) -> set[int]:
+    """Code points worth trying against a first-character matcher: each literal and range it names (a range's ends
+    and middle), the code point on either side (where a negated class starts to match), and their case variants.
+    What a category matches comes from :data:`_SAMPLE_CODES`."""
+    spans: list[tuple[int, int]] = []
+    if op in (_sre.LITERAL, _sre.NOT_LITERAL):
+        spans.append((av, av))
+    elif op is _sre.IN:
+        for in_op, in_av in av:
+            if in_op is _sre.LITERAL:
+                spans.append((in_av, in_av))
+            elif in_op is _sre.RANGE:
+                spans.append((in_av[0], in_av[1]))
+    codes: set[int] = set()
+    for low, high in spans:
+        for code in (low - 1, low, (low + high) // 2, high, high + 1):
+            if 0 <= code <= sys.maxunicode:
+                codes |= _case_variants(code)
+    return codes
+
+
+def _two_matchers_overlap(m1: tuple[Any, Any], m2: tuple[Any, Any]) -> bool:
+    if m1 is _ANYTHING or m2 is _ANYTHING:
+        return True
+    op1, av1 = m1
+    op2, av2 = m2
+    if op1 is _sre.ANY and op2 is _sre.ANY:
+        return True
+    if op1 is _sre.LITERAL and op2 is _sre.LITERAL:
+        try:
+            return av1 == av2 or chr(av1).casefold() == chr(av2).casefold()
+        except (ValueError, OverflowError):
+            return av1 == av2
+    candidates = _collect_codes(op1, av1) | _collect_codes(op2, av2) | set(_SAMPLE_CODES)
+    return any(_matcher_matches_code(op1, av1, c) and _matcher_matches_code(op2, av2, c) for c in candidates)
+
+
+def _first_matchers(items: Any) -> tuple[bool, list[tuple[Any, Any]]]:
+    """Return (can_match_empty, list_of_first_char_matchers).
+
+    An element this walker can't read (a backreference, whose text is whatever its group matched) counts both ways
+    at once: it may be empty, and it may start with anything (:data:`_ANYTHING`), so a branch that holds one overlaps
+    every other branch."""
+    matchers: list[tuple[Any, Any]] = []
+    can_be_empty = True
+    for op, av in items:
+        if op in (_sre.ASSERT, _sre.ASSERT_NOT) or op is getattr(_sre, "AT", None):
+            continue
+        if op is _sre.SUBPATTERN:
+            sub_empty, sub_matchers = _first_matchers(av[-1])
+            matchers.extend(sub_matchers)
+            if not sub_empty:
+                can_be_empty = False
+                break
+        elif op is _sre.BRANCH:
+            branch_empty = False
+            for branch in av[1]:
+                b_empty, b_matchers = _first_matchers(branch)
+                matchers.extend(b_matchers)
+                if b_empty:
+                    branch_empty = True
+            if not branch_empty:
+                can_be_empty = False
+                break
+        elif op in (_sre.MAX_REPEAT, _sre.MIN_REPEAT, _sre.POSSESSIVE_REPEAT):
+            low, _high, inner = av
+            inner_empty, inner_matchers = _first_matchers(inner)
+            matchers.extend(inner_matchers)
+            if low > 0 and not inner_empty:
+                can_be_empty = False
+                break
+        elif op is _sre.ATOMIC_GROUP:
+            g_empty, g_matchers = _first_matchers(av)
+            matchers.extend(g_matchers)
+            if not g_empty:
+                can_be_empty = False
+                break
+        elif op is _sre.GROUPREF_EXISTS:
+            _group, yes, no = av
+            yes_empty, yes_matchers = _first_matchers(yes)
+            matchers.extend(yes_matchers)
+            no_empty = True
+            if no is not None:
+                no_empty, no_matchers = _first_matchers(no)
+                matchers.extend(no_matchers)
+            if not (yes_empty or no_empty):
+                can_be_empty = False
+                break
+        elif op in (_sre.LITERAL, _sre.NOT_LITERAL, _sre.ANY, _sre.IN):
+            matchers.append((op, av))
+            can_be_empty = False
+            break
+        else:
+            matchers.append(_ANYTHING)
+            return True, matchers
+    return can_be_empty, matchers
+
+
+def _branches_overlap(branches: Iterable[Any]) -> bool:
+    """Whether any pair of alternation branches can match overlapping prefixes."""
+    branch_list = list(branches)
+    if len(branch_list) < 2:
+        return False
+    parsed_branches = [_first_matchers(b) for b in branch_list]
+    if any(can_empty for can_empty, _ in parsed_branches):
+        return True
+    for i in range(len(parsed_branches)):
+        _, matchers_i = parsed_branches[i]
+        for j in range(i + 1, len(parsed_branches)):
+            _, matchers_j = parsed_branches[j]
+            for mi in matchers_i:
+                for mj in matchers_j:
+                    if _two_matchers_overlap(mi, mj):
+                        return True
+    return False
+
 
 def _nested_repeat(items: Any, outer: float = 1) -> bool:
     """Whether a parsed pattern runs something that repeats a variable number of times more than
@@ -126,6 +356,8 @@ def _nested_repeat(items: Any, outer: float = 1) -> bool:
             if _nested_repeat(av[-1], outer):
                 return True
         elif op is _sre.BRANCH:
+            if outer > _MAX_OUTER_REPEATS and _branches_overlap(av[1]):
+                return True
             if any(_nested_repeat(branch, outer) for branch in av[1]):
                 return True
         elif op in (_sre.ASSERT, _sre.ASSERT_NOT):
@@ -143,15 +375,18 @@ def _nested_repeat(items: Any, outer: float = 1) -> bool:
 def check_pattern(pattern: str) -> str:
     """``pattern`` if it is a regex a rule may use, else :class:`ValueError`.
 
-    A rule's pattern runs against every proposal, in the analysis cycle, and Python's ``re`` has no timeout, so one
-    that backtracks catastrophically would stall scout. A variable repeat inside an unbounded repeat, or inside
-    repeats bounded above :data:`_MAX_OUTER_REPEATS` (``(a+)+``, ``(\\w+\\s?)*``, ``(.*,)*``, ``(a+){1,30}``), is the
-    usual cause, and is refused. Overlapping alternatives (``(a|a)*``) are not caught; patterns are capped in length
-    where they come in over HTTP.
+    A rule's pattern runs against every proposal, in the analysis cycle. A variable repeat inside an unbounded
+    repeat, or inside repeats bounded above :data:`_MAX_OUTER_REPEATS` (``(a+)+``, ``(\\w+\\s?)*``, ``(.*,)*``,
+    ``(a+){1,30}``), or an alternation with overlapping branch prefixes under such a repeat (``(a|aa)*``, ``(a|a)+``),
+    is refused. That is a shape heuristic, not a proof the pattern cannot backtrack for a long time: overlapping
+    quantified groups and other forms still pass. Matching itself is capped by :func:`pattern_search`. Patterns are
+    capped in length where they come in over HTTP.
 
     A pattern ``re`` can parse but not compile (a look-behind of variable width), or refuses with something other
     than ``re.error`` (a repeat count or a nesting depth beyond its limits), is a :class:`ValueError` too: a rule
     is refused when it is loaded, never by raising on the first proposal it is matched against."""
+    if not isinstance(pattern, str):
+        raise ValueError(f"a pattern is text, not {type(pattern).__name__}")
     try:
         parsed = _sre_parse(pattern)
     except (re.error, OverflowError, RecursionError) as exc:
@@ -166,6 +401,185 @@ def check_pattern(pattern: str) -> str:
     except (re.error, OverflowError, RecursionError) as exc:
         raise ValueError(f"not a valid regular expression: {exc}") from None
     return pattern
+
+
+# Seconds one standing-rule search may take. Python's ``re`` has no match timeout, so the search runs in a worker
+# that is killed at this budget. A search that overruns does not match: the shape check above is not a complete
+# ReDoS proof, and this is the limit on runtime cost that keeps one pattern from stalling the analysis cycle.
+MATCH_BUDGET_S = 0.5
+_REPLY_MAX = 1_000_000
+
+# Framed JSON, not a shell: the pattern and the text are data. ``re`` itself has no step limit to hand it.
+_WORKER_SCRIPT = """
+import json, re, sys
+
+def read_exact(stream, n):
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = stream.read(n - len(buf))
+        if not chunk:
+            return None
+        buf += chunk
+    return bytes(buf)
+
+stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
+while True:
+    header = read_exact(stdin, 4)
+    if not header:
+        break
+    blob = read_exact(stdin, int.from_bytes(header, "big"))
+    if blob is None:
+        break
+    pattern, text, flags = json.loads(blob)
+    try:
+        found = re.search(pattern, text, flags) is not None
+        reply = (True, found)
+    except (re.error, OverflowError, RecursionError) as exc:
+        reply = (False, type(exc).__name__, str(exc))
+    out = json.dumps(reply, separators=(",", ":")).encode()
+    stdout.write(len(out).to_bytes(4, "big") + out)
+    stdout.flush()
+"""
+
+
+class _PatternWorker:
+    """One ``re.search`` worker. Killed and replaced when a search overruns :data:`MATCH_BUDGET_S`."""
+
+    def __init__(self) -> None:
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._pid = 0
+        self._poisoned: set[tuple[str, int]] = set()
+
+    def close(self) -> None:
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        for stream in (proc.stdin, proc.stdout):
+            if stream is not None:
+                with contextlib.suppress(OSError):
+                    stream.close()
+        if proc.poll() is None:
+            proc.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=1)
+
+    def _drop_inherited(self) -> None:
+        """After a fork the pipe belongs to the parent. Close our copies; do not kill their worker."""
+        proc, self._proc = self._proc, None
+        self._pid = os.getpid()
+        if proc is None:
+            return
+        for stream in (proc.stdin, proc.stdout):
+            if stream is not None:
+                with contextlib.suppress(OSError):
+                    stream.close()
+
+    def _start(self) -> subprocess.Popen[bytes]:
+        if os.getpid() != self._pid:
+            self._drop_inherited()
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        self.close()
+        self._proc = subprocess.Popen(
+            [sys.executable, "-u", "-c", _WORKER_SCRIPT],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            bufsize=0,
+        )
+        self._pid = os.getpid()
+        return self._proc
+
+    def _read_exact(self, stream: object, n: int, deadline: float) -> bytes | None:
+        buf = bytearray()
+        while len(buf) < n:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            ready, _, _ = select.select([stream], [], [], remaining)  # type: ignore[arg-type]
+            if not ready:
+                return None
+            chunk = stream.read(n - len(buf))  # type: ignore[attr-defined]
+            if not chunk:
+                return None
+            buf += chunk
+        return bytes(buf)
+
+    def _write_all(self, stream: object, data: bytes, deadline: float) -> bool:
+        view = memoryview(data)
+        while view:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            _, ready, _ = select.select([], [stream], [], remaining)  # type: ignore[arg-type]
+            if not ready:
+                return False
+            written = stream.write(view[:4096])  # type: ignore[attr-defined]
+            if not written:
+                return False
+            view = view[written:]
+        return True
+
+    def _overrun(self, pattern: str, flags: int) -> bool:
+        self._poisoned.add((pattern, flags))
+        self.close()
+        log.warning("standing_approval.pattern_budget", pattern=pattern[:80], budget_s=MATCH_BUDGET_S)
+        return False
+
+    def search(self, pattern: str, text: str, flags: int) -> bool:
+        flags = int(flags)
+        if (pattern, flags) in self._poisoned:
+            return False
+        proc = self._start()
+        if proc.stdin is None or proc.stdout is None:
+            raise RuntimeError("pattern search worker has no pipes")
+        blob = json.dumps((pattern, text, flags), separators=(",", ":")).encode()
+        deadline = time.monotonic() + MATCH_BUDGET_S
+        if not self._write_all(proc.stdin, len(blob).to_bytes(4, "big") + blob, deadline):
+            return self._overrun(pattern, flags)
+        try:
+            proc.stdin.flush()
+        except OSError:
+            return self._overrun(pattern, flags)
+        header = self._read_exact(proc.stdout, 4, deadline)
+        if header is None:
+            return self._overrun(pattern, flags)
+        size = int.from_bytes(header, "big")
+        if size > _REPLY_MAX:
+            return self._overrun(pattern, flags)
+        payload = self._read_exact(proc.stdout, size, deadline)
+        if payload is None:
+            return self._overrun(pattern, flags)
+        try:
+            reply = json.loads(payload)
+        except json.JSONDecodeError:
+            return self._overrun(pattern, flags)
+        if not isinstance(reply, list) or not reply:
+            return self._overrun(pattern, flags)
+        if reply[0]:
+            return bool(reply[1])
+        kind, message = reply[1], reply[2]
+        if kind == "error":
+            raise re.error(message)
+        if kind == "OverflowError":
+            raise OverflowError(message)
+        raise RecursionError(message)
+
+
+_worker = _PatternWorker()
+atexit.register(_worker.close)
+_worker_lock = threading.Lock()
+
+
+def pattern_search(pattern: str, text: str, flags: int = 0) -> bool:
+    """Whether ``pattern`` occurs in ``text`` within :data:`MATCH_BUDGET_S`.
+
+    A search that overruns the budget is abandoned and counts as no match, and that pattern is not tried again:
+    a standing rule runs on every proposal, and a pattern :func:`check_pattern` allowed can still backtrack for
+    longer than the cycle can spare. The budget limits runtime cost. It is not a proof the pattern is safe.
+    """
+    with _worker_lock:
+        return _worker.search(pattern, text, flags)
 
 
 def _level(value: Any, default: str, allowed: tuple[str, ...]) -> str:
@@ -201,9 +615,9 @@ class StandingRule:
             return False
         if self.title_exact and normalise_title(rec.title) != normalise_title(self.title_exact):
             return False
-        if self.title_pattern and not re.search(self.title_pattern, rec.title, re.IGNORECASE):
+        if self.title_pattern and not pattern_search(self.title_pattern, rec.title, re.IGNORECASE):
             return False
-        if self.action_pattern and not re.search(self.action_pattern, rec.action, re.IGNORECASE):
+        if self.action_pattern and not pattern_search(self.action_pattern, rec.action, re.IGNORECASE):
             return False
         if _LEVELS[impact_level(rec)] > _LEVELS.get(self.max_impact, 0):
             return False
@@ -245,7 +659,8 @@ class StandingRule:
 
         Held to :meth:`from_dict`'s checks, since a stored row is no more trusted than the file: a pattern
         :func:`check_pattern` refuses, or a rule with no selector (``to_dict`` always writes ``analyzer``, so a row
-        without one was not written by scout), raises :class:`ValueError` rather than matching everything."""
+        without one was not written by scout), raises :class:`ValueError` rather than matching everything. So does
+        an ``until`` rule with no expiry, which would otherwise load and never match."""
         for key in ("title_pattern", "action_pattern"):
             if raw.get(key):
                 check_pattern(str(raw[key]))
@@ -255,7 +670,7 @@ class StandingRule:
         if scope not in ("analyzer", "until"):
             raise ValueError(f"scope must be analyzer or until, got {scope!r}")
         origin = raw.get("origin")
-        return cls(
+        rule = cls(
             rule_id=str(raw["rule_id"]),
             scope=scope,
             analyzer=str(raw.get("analyzer") or "*"),
@@ -270,6 +685,9 @@ class StandingRule:
             created_at=parse_dt(raw.get("created_at")) or datetime.now(UTC),
             created_by=str(raw.get("created_by") or ""),
         )
+        if rule.scope == "until" and rule.expires_at is None:
+            raise ValueError("scope 'until' needs expires_at")
+        return rule
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -326,7 +744,9 @@ class StandingApprovals:
         self.path = str(path) if path else ""
         self._file_rules: dict[str, StandingRule] = {}
         self._file_mtime: float | None = None
+        self._file_read_error: str | None = None
         self._api_rules: dict[str, StandingRule] = {}
+        self._removing: set[str] = set()
         self.match_counts: dict[str, int] = {}
         self.store = store
         # The HTTP API adds and removes runtime rules from a worker thread while the analysis cycle reads them.
@@ -344,12 +764,19 @@ class StandingApprovals:
             return
         if mtime == self._file_mtime:
             return
-        self._file_mtime = mtime
         try:
             rules, errors = load_rules(self.path)
-        except Exception as exc:  # noqa: BLE001 — keep running with no file rules
+        except OSError as exc:
+            # The file is there but could not be read. That can pass without the file changing, so its mtime is
+            # not recorded and the next call reads it again. No file rules until then; warned once per error.
+            if str(exc) != self._file_read_error:
+                log.warning("standing_approval.load_failed", path=self.path, error=str(exc))
+            self._file_rules, self._file_mtime, self._file_read_error = {}, None, str(exc)
+            return
+        except Exception as exc:  # noqa: BLE001 — keep running with no file rules, until the file changes
             log.warning("standing_approval.load_failed", path=self.path, error=str(exc))
             rules, errors = [], []
+        self._file_mtime, self._file_read_error = mtime, None
         for error in errors:
             log.warning("standing_approval.bad_rule", path=self.path, error=error)
         self._file_rules = {r.rule_id: r for r in rules}
@@ -358,7 +785,10 @@ class StandingApprovals:
     def rules(self, *, include_expired: bool = True) -> list[StandingRule]:
         with self._lock:
             self._reload_locked()
-            rules = [*self._file_rules.values(), *self._api_rules.values()]
+            rules = [
+                *self._file_rules.values(),
+                *(r for rid, r in self._api_rules.items() if rid not in self._removing),
+            ]
         return rules if include_expired else [r for r in rules if not r.expired()]
 
     def get(self, rule_id: str) -> StandingRule | None:
@@ -372,12 +802,21 @@ class StandingApprovals:
         # Never call the store while holding the lock: a caller may hold a store transaction and want the lock.
         with self._lock:
             rule = self._api_rules.get(rule_id)
-        if rule is None:
-            return False
-        if self.store is not None:
-            self.store.delete_runtime_rule(rule_id)
+            if rule is None or rule_id in self._removing:
+                return False
+            self._removing.add(rule_id)
+        try:
+            if self.store is not None:
+                self.store.delete_runtime_rule(rule_id)
+        except Exception:
+            with self._lock:
+                self._removing.discard(rule_id)
+            raise
         with self._lock:
-            self._api_rules.pop(rule_id, None)
+            self._removing.discard(rule_id)
+            removed = self._api_rules.pop(rule_id, None)
+        if removed is None:
+            return False
         log.info("standing_approval.rule_removed", rule_id=rule_id, by=by or "", created_by=rule.created_by)
         return True
 
@@ -443,6 +882,8 @@ class StandingApprovals:
         # find_match released the lock: approve only if the rule is still there, and hold the lock while approving so
         # a remove() either lands first (nothing is approved) or after (the approval preceded the revocation).
         with self._lock:
+            if rule.rule_id in self._removing:
+                return None
             current = self._api_rules.get(rule.rule_id) or self._file_rules.get(rule.rule_id)
             if current is not rule or not rec.approve(rule_id=rule.rule_id, now=now):
                 return None

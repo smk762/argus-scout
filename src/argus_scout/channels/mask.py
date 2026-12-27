@@ -7,7 +7,7 @@
       url: http://mask:8000           # the argus-mask server
       face: <FACE_ID>                 # a face id or alias it serves
       wait_ready: 0                   # seconds to wait for a screen that can be heard; 0: skip at once
-      token_env: SCOUT_MASK_TOKEN     # optional: a bearer token for a proxy in front of mask
+      token_env: ARGUS_SCOUT_MASK_TOKEN  # optional: a bearer token for a proxy in front of mask
       transport: http                 # http (POST /push) or websocket (the source socket, which can disclose)
       cloned_voice_consented: false   # websocket only: attest a cloned voice's owner consented (mask shows it)
       allow_cloned_voice: false       # http only: push a cloned voice with no disclosure (not recommended)
@@ -122,13 +122,14 @@ class MaskConfig(ChannelSettings):
     seed: int = Field(default=0, ge=0, le=2**31 - 1)
     """The idle layer's seed."""
     token_env: EnvName | None = None
-    """Env var holding a bearer token, for a proxy in front of mask. Requires ``https`` (or ``http`` to loopback);
-    unset: no Authorization header."""
+    """Env var holding a bearer token, for a proxy in front of mask. Requires ``https``, ``http`` to loopback, or a
+    host listed in ``ARGUS_PLAIN_HTTP_KEY_HOSTS``. Unset: no Authorization header."""
     timeout: float = Field(default=120.0, gt=0, le=600)
     """Seconds the whole delivery may take: mask answers a push when the speech ends."""
     transport: Literal["http", "websocket"] = "http"
     """How speech reaches mask: ``http`` (``POST /push``) or ``websocket`` (its source socket, whose hello sets the
-    disclosure label for a cloned voice). The same host and port either way: ``ws://`` or ``wss://`` from ``url``."""
+    disclosure label for a cloned voice). ``url`` is always ``http(s)://``: the socket uses the same host and port, with
+    ``ws://`` for ``http`` and ``wss://`` for ``https``, derived from it (``source_url``)."""
     allow_cloned_voice: bool = False
     """http only: push speech in a cloned voice (``SpeechAudio.cloned``) anyway. Off by default: ``/push`` can't
     set mask's disclosure label, so a face would speak in a possibly real person's voice with no disclosure. Use
@@ -148,7 +149,10 @@ class MaskConfig(ChannelSettings):
     def _token_needs_tls_or_loopback(self) -> MaskConfig:
         # A bearer token on plain http to a non-loopback host crosses the network in cleartext.
         if self.token_env and (where := plaintext_credential_host(self.url)):
-            raise ValueError(f"token_env requires https (or http to loopback); {where} is plain http")
+            raise ValueError(
+                f"token_env requires https (or http to loopback); {where} is plain http: use https, or list the host in "
+                "ARGUS_PLAIN_HTTP_KEY_HOSTS"
+            )
         return self
 
 

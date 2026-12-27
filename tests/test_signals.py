@@ -431,3 +431,11 @@ def test_unknown_top_level_keys_of_mixed_types_are_an_error_not_a_crash():
     ruleset = parse_rules({"rules": [], 1: "x", "foo": "y", None: "z"})
     assert ruleset.file_error is None
     assert any("unknown top-level keys ignored: 1, None, foo" in e for e in ruleset.errors)
+
+
+def test_signals_doc_names_the_route_that_records_deployed():
+    """A person records deployed through the API; the standing-approvals guardrail must not deny that route."""
+    text = (Path(__file__).resolve().parent.parent / "docs" / "signals.md").read_text()
+    assert "no route that marks one deployed" not in text
+    assert "nothing in scout sets it" not in text
+    assert "POST /api/recommendations/{id}/deployed" in text

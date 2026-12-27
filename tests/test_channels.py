@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import ast
 import asyncio
 import functools
 import hashlib
 import hmac
+import importlib.util
 import json
 import sys
+import tempfile
 import textwrap
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import EntryPoint
@@ -427,6 +430,87 @@ def stub_fetcher(*statuses):
     return fetcher, seen
 
 
+def documented_verifier():
+    """The receiver-side check docs/channels.md gives, as a function: the page's own code, not a copy of it."""
+    page = (Path(__file__).resolve().parent.parent / "docs" / "channels.md").read_text()
+    section = page[page.index("To verify a signature") :]
+    code = section[section.index("```python\n") + len("```python\n") :].split("```", 1)[0]
+    wrapped = (
+        "def check(request, body, secret, timestamp, seen):\n"
+        + textwrap.indent(code.rstrip() + "\n", "    ")
+        + "    return bool(ok)\n"
+    )
+    tmp = tempfile.TemporaryDirectory()
+    path = Path(tmp.name) / "documented_verifier.py"
+    path.write_text(wrapped)
+    spec = importlib.util.spec_from_file_location("scout_documented_verifier", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def verify(request: httpx.Request, *, body: bytes | None = None, seen: tuple[str, ...] = ()) -> bool:
+        return bool(
+            module.check(
+                request,
+                request.content if body is None else body,
+                b"shh",
+                request.headers["X-Scout-Timestamp"],
+                set(seen),
+            )
+        )
+
+    verify._tmpdir = tmp  # keep the loaded module's file until the verifier is gone
+    return verify
+
+
+def _documented_verifier_snippet() -> str:
+    page = (Path(__file__).resolve().parent.parent / "docs" / "channels.md").read_text()
+    section = page[page.index("To verify a signature") :]
+    return section[section.index("```python\n") + len("```python\n") :].split("```", 1)[0]
+
+
+def test_documented_verifier_loads_the_page_without_exec():
+    """The documented snippet is what a receiver runs: it must not call exec or eval, including aliases."""
+    tree = ast.parse(_documented_verifier_snippet())
+    banned = {"exec", "eval"}
+    indirect = {"getattr", "__import__", "compile"}
+    builtins_names = {"builtins", "__builtins__"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in banned | indirect | builtins_names:
+            raise AssertionError(f"documented verifier uses {node.id}")
+        if isinstance(node, ast.Attribute) and node.attr in banned | indirect:
+            raise AssertionError(f"documented verifier uses .{node.attr}")
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name) and func.id in banned | indirect:
+                raise AssertionError(f"documented verifier calls {func.id}")
+            if isinstance(func, ast.Attribute) and func.attr in banned | indirect:
+                raise AssertionError(f"documented verifier calls .{func.attr}")
+        if isinstance(node, ast.Subscript):
+            value = node.value
+            if isinstance(value, ast.Name) and value.id in builtins_names:
+                raise AssertionError("documented verifier indexes builtins")
+            if isinstance(value, ast.Attribute) and value.attr in builtins_names:
+                raise AssertionError("documented verifier indexes builtins")
+
+
+async def test_the_documented_verifier_refuses_a_stale_altered_or_repeated_delivery():
+    """What the page tells a receiver to do must hold against what scout really sends: a captured request is
+    refused once its timestamp is old, and a repeat is caught by the signed body's id whatever the header says."""
+    fetcher, sent = stub_fetcher(200, 200)
+    message, now = Delivery.from_event(event()), datetime.now(UTC)
+    await post(HOOK, message, environ=ENV, fetcher=fetcher, now=now)
+    await post(HOOK, message, environ=ENV, fetcher=fetcher, now=now - timedelta(minutes=10))
+    fresh, stale = sent
+    verify = documented_verifier()
+    assert verify(fresh)
+    assert not verify(stale), "a correctly signed delivery from ten minutes ago is a replay"
+    assert not verify(fresh, body=fresh.content.replace(b"chat", b"chit"))
+    fresh.headers["X-Scout-Delivery"] = "another-id"  # unsigned, so a replay can change it: the body's id decides
+    assert not verify(fresh, seen=(message.key,))
+    assert json.loads(fresh.content)["delivery_id"] == message.key
+
+
 async def test_webhook_payload_and_signature():
     fetcher, seen = stub_fetcher(200)
     message = Delivery.from_event(event(link="https://ui.example/x"))
@@ -662,10 +746,11 @@ def test_channel_config():
         {
             "channels": [
                 {"kind": "webhook", "name": "w", "url": "https://h.example", "token_env": "A", "secret_env": "B"}
-            ]
+            ],
+            "services": {"echo": {"url": "https://echo.example", "token_env": "C"}},
         }
     )
-    assert config.secret_env_names() == ["SCOUT_API_TOKEN", "A", "B"]
+    assert config.secret_env_names() == ["ARGUS_SCOUT_API_TOKEN", "A", "B", "C"]
     assert parse_config({"channels": None}).channels == []
 
 

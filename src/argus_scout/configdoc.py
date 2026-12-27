@@ -100,11 +100,20 @@ _VALIDATED: dict[Any, str] = {
 _PLAIN = {str: "text", int: "integer", float: "number", bool: "boolean", Path: "path", Any: "any"}
 
 
+def _one_line(text: str) -> str:
+    """``text`` with each line break a space: a table row ends at the first one, and the rest would be a stray line."""
+    return " ".join(text.splitlines())
+
+
 def _code(value: Any) -> str:
-    """``value`` as inline code fit for a table cell: ``|`` escaped (a table splits on it even inside code), and a
-    value with a backtick fenced with two and padded, as CommonMark reads it."""
-    text = str(value).replace("|", "\\|")
-    return f"`` {text} ``" if "`" in text else f"`{text}`"
+    """``value`` as inline code fit for a table cell: ``|`` escaped (a table splits on it even inside code), a line
+    break made a space, and a value with a backtick fenced with one more than its longest run of them and padded, as
+    CommonMark reads it (a fence of two closes at the first pair of backticks in the value)."""
+    text = _one_line(str(value)).replace("|", "\\|")
+    if "`" not in text:
+        return f"`{text}`"
+    fence = "`" * (max(len(run) for run in re.findall("`+", text)) + 1)
+    return f"{fence} {text} {fence}"
 
 
 def _validated_name(metadata: list[Any]) -> str | None:
@@ -202,7 +211,14 @@ def default(field: FieldInfo) -> str:
 
 
 def _cell(text: str) -> str:
-    return text.replace("|", "\\|")
+    return _one_line(text).replace("|", "\\|")
+
+
+# A required field that another key can stand in for: its Default cell says so, since the bare "required" is wrong.
+_REQUIRED_UNLESS: dict[tuple[type, str], str] = {
+    (cfg.EchoConfig, "url"): "required unless `peer` is set",
+    (MaskConfig, "url"): "required unless `ARGUS_MASK_URL` is set",
+}
 
 
 def table(model: type[BaseModel], links: dict[type, tuple[str, str]], *, common: type | None = None) -> str:
@@ -216,7 +232,7 @@ def table(model: type[BaseModel], links: dict[type, tuple[str, str]], *, common:
         cells = [
             f"`{field.alias or name}`",
             type_name(field.annotation, links, field.metadata),
-            default(field),
+            _REQUIRED_UNLESS.get((model, name)) or default(field),
             constraints(field),
             "Selects this kind." if is_kind else _cell(describe(model, name, field)),
         ]
@@ -280,7 +296,7 @@ files:
         cfg.WebhookSource,
         level=3,
         common=cfg.SourceSettings,
-        example="sources:\n  - kind: webhook\n    name: ci\n    token_env: SCOUT_CI_TOKEN\n",
+        example="sources:\n  - kind: webhook\n    name: ci\n    token_env: ARGUS_SCOUT_CI_TOKEN\n",
         entry_model=cfg.WebhookSource,
     ),
     Section(
@@ -343,7 +359,7 @@ channels:
   - kind: webhook
     name: chat
     url: https://hooks.example.com/scout
-    secret_env: SCOUT_CHAT_SECRET
+    secret_env: ARGUS_SCOUT_CHAT_SECRET
     kinds: [morning, evening]
 """,
         entry_model=cfg.WebhookChannel,
@@ -437,7 +453,7 @@ server:
   host: 127.0.0.1
   port: 8400
   read_only: false
-  token_env: SCOUT_API_TOKEN
+  token_env: ARGUS_SCOUT_API_TOKEN
 """,
     ),
 ]
@@ -479,8 +495,8 @@ test fails if it drifts, so edit the model's descriptions, not this file. For a 
   unset, never its value.
 - **Empty sections.** A section whose keys are all commented out reads as its defaults, and an empty list as `[]`.
 - **Types.** *path*: a file path, relative to the config's directory. *env var name*: the name of a variable
-  (`SCOUT_API_TOKEN`), never the secret. *URL*: `http://` or `https://`; a trailing slash is dropped. Durations are
-  seconds.
+  (`ARGUS_SCOUT_API_TOKEN`), never the secret. *URL*: `http://` or `https://`; a trailing slash is dropped.
+  Durations are seconds.
 """
 
 PLUGINS = """\
@@ -502,8 +518,8 @@ Not in `scout.yaml`, on purpose:
 
 | Variable | Read by | Meaning |
 |---|---|---|
-| `SCOUT_CONFIG` | `argus-scout serve` | The config file when `--config` isn't given. The container image sets `/config/scout.yaml`. |
-| the variables `*_env` keys name | scout | Secrets: tokens, API keys, HMAC keys. |
+| `ARGUS_SCOUT_CONFIG` | `argus-scout serve` | The config file when `--config` isn't given, from the process environment only. Old name, still read: `SCOUT_CONFIG`, which the container image sets to `/config/scout.yaml`; the new name wins. |
+| the variables `*_env` keys name | scout | Secrets: tokens, API keys, HMAC keys. A variable the docs call `ARGUS_SCOUT_<NAME>` is still read under its old name `SCOUT_<NAME>`, with a warning. Any other name is read exactly as `scout.yaml` gives it. |
 | `ARGUS_GPU_BROKER_URL`, `ARGUS_GPU_BROKER_TOKEN`, `ARGUS_GPU_COORDINATOR`, `ARGUS_GPU_LEASE_TIMEOUT_S`, ... | argus-cortex | The host-wide GPU coordinator every argus service on the host shares, used when `services.llm.gpu` is set. See [narrative.md](narrative.md#gpu-leases). |
 | `ARGUS_XTTS_URL`, `ARGUS_TTS_URL`, `ARGUS_MASK_URL` | scout, through `argus_cortex.peers` | The suite-wide URL of an argus-echo engine or of argus-mask, read only when `services.echo` (with `peer`) or a `mask` channel leaves its `url` out. A value that isn't an absolute http(s) URL fails `check config`, naming the variable. |
 | `ARGUS_ENV_FILE` | argus-cortex | The suite settings file: `~/.config/argus/suite.env` (mode 600), or `/etc/argus/suite.env` in a container. The `ARGUS_*` variables above may live there instead of in each service's `.env`; the environment and the `.env` beside `scout.yaml` win. `off` disables it. |

@@ -177,7 +177,15 @@ class Store(Protocol):
 
     def ack_event(self, source: str, event_id: str, by: str, *, at: datetime | None = None) -> bool: ...
 
-    def mark_announced(self, source: str, event_id: str, *, at: datetime | None = None) -> bool: ...
+    def mark_announced(
+        self,
+        source: str,
+        event_id: str,
+        *,
+        at: datetime | None = None,
+        fingerprint: str | None = None,
+        last_broadcast_at: datetime | None | Unchecked = UNCHECKED,
+    ) -> bool: ...
 
     def resolve_missing(self, source: str, keep: Iterable[str], *, at: datetime | None = None) -> list[str]:
         """Resolve ``source``'s unresolved events not in ``keep`` (a system-side close, never an ack)."""

@@ -10,7 +10,7 @@ import os
 import re
 import shutil
 import subprocess
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -143,22 +143,106 @@ def test_the_gitignore_check_reads_patterns_not_tokens(text, ignored):
     assert gitignore_matches(text, ".env") is ignored
 
 
+def _env_file_paths(value: object) -> list[str]:
+    """Extract file paths from a compose ``env_file`` setting (string, list of strings, or list of mappings)."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        paths: list[str] = []
+        for item in value:
+            if isinstance(item, str):
+                paths.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("path"), str):
+                paths.append(item["path"])
+        return paths
+    return []
+
+
+def key_passthrough_violations(
+    compose: dict, raw_text: str, base_dir: Path, key: str = "ANTHROPIC_API_KEY"
+) -> list[str]:
+    """Ways a compose file could pass ``key`` into a container: explicit references in ``environment``/``command``/
+    ``entrypoint``/anchors, ``$KEY`` interpolation, ``env_file`` pointing at a ``.env`` or a file mentioning ``key``,
+    or service/top-level ``secrets``."""
+    violations: list[str] = []
+    if re.search(rf"\$\{{?{re.escape(key)}", raw_text):
+        violations.append(f"raw text interpolates {key}")
+    if compose.get("secrets"):
+        violations.append(f"top-level secrets: {sorted(compose['secrets'])}")
+    for name, service in (compose.get("services") or {}).items():
+        if not isinstance(service, dict):
+            continue
+        if key in str(service):
+            violations.append(f"{name}: references {key}")
+        if service.get("secrets"):
+            violations.append(f"{name}: uses secrets")
+        for rel in _env_file_paths(service.get("env_file")):
+            resolved = (base_dir / rel).resolve()
+            if resolved.name == ".env" or resolved.name.endswith(".env"):
+                violations.append(f"{name}: env_file {rel!r} reads a .env file")
+            elif resolved.is_file() and key in resolved.read_text(errors="ignore"):
+                violations.append(f"{name}: env_file {rel!r} contains {key}")
+    return violations
+
+
 def test_demo_runs_no_local_model_or_voice_and_never_shadows_the_key():
     """Claude over the API, echo and mask by URL: the overlays start no model or speech container. The API key lives
     in the gitignored .env beside the config; compose must not pass it through, because an unset shell variable
     becomes an empty one, which shadows the file (a .env never overrides the environment)."""
-    demo, voice = compose_file("compose.demo.yaml")["services"], compose_file("compose.voice.yaml")["services"]
+    demo_doc, voice_doc = compose_file("compose.demo.yaml"), compose_file("compose.voice.yaml")
+    demo, voice = demo_doc["services"], voice_doc["services"]
     assert demo["ollama"]["profiles"] == ["ollama"] and demo["ollama-pull"]["profiles"] == ["ollama"]
     assert set(voice) == {"scout", "first-brief"}, "voice uses the operator's echo and mask by URL"
     # The whole service, not only ``environment``: ``env_file``, ``secrets``, ``command``, ``entrypoint`` or an
     # anchor merged in could carry it too. Every service, and no ``$ANTHROPIC_API_KEY`` interpolation anywhere.
-    for file, services in (("compose.demo.yaml", demo), ("compose.voice.yaml", voice)):
-        for name, service in services.items():
-            assert "ANTHROPIC_API_KEY" not in str(service), f"{file}: {name} passes ANTHROPIC_API_KEY through"
-        assert not re.search(r"\$\{?ANTHROPIC_API_KEY", (QUICKSTART / file).read_text()), file
+    for file, doc in (("compose.demo.yaml", demo_doc), ("compose.voice.yaml", voice_doc)):
+        violations = key_passthrough_violations(doc, (QUICKSTART / file).read_text(), QUICKSTART)
+        assert violations == [], f"{file}: {violations}"
     assert gitignored(CONFIG, ".env"), "the demo's .env (the API key, the token) must be gitignored"
     assert "ollama" not in demo["scout"]["depends_on"]
     assert "ANTHROPIC_API_KEY" not in shell_function(DEMO / "demo.sh", "ensure_env"), "demo.sh never writes the key"
+
+
+def test_demo_readme_creates_the_env_file_mode_600_before_the_key_is_written():
+    readme = (DEMO / "README.md").read_text()
+    setup = readme.split("## Run it", 1)[1].split("```bash", 1)[1].split("```", 1)[0]
+    key_at = setup.index("ANTHROPIC_API_KEY")
+    before = setup[:key_at]
+    assert "umask 077" in before and "chmod 600 demo/config/.env" in before
+    assert "echo 'ANTHROPIC_API_KEY=...' >> demo/config/.env" in setup
+    # The old order wrote the key first and only then chmodded, so umask 022 left a 644 window.
+    assert setup.index("chmod 600 demo/config/.env") < key_at
+
+
+def test_demo_down_lists_runtime_files_and_keeps_the_env_file():
+    down = shell_function(DEMO / "demo.sh", "cmd_down")
+    assert ".env" not in down
+    readme = (DEMO / "README.md").read_text()
+    assert "demo/config/.voice" in readme
+    assert "demo/config/scout.db*" in readme
+    assert "demo/config/scout-reports.log*" in readme
+    assert "demo/config/house/tariff.yaml" in readme
+    assert "leaves `demo/config/.env`" in readme
+
+
+def test_key_passthrough_check_catches_env_file_and_secrets(tmp_path):
+    """The passthrough check must detect ``env_file`` and ``secrets`` even when ``ANTHROPIC_API_KEY`` never appears
+    in the service dict."""
+    custom_env = tmp_path / "custom.vars"
+    custom_env.write_text("ANTHROPIC_API_KEY=sk-test\n")
+    assert key_passthrough_violations({"services": {"scout": {"env_file": "./demo/config/.env"}}}, "", tmp_path)
+    assert key_passthrough_violations(
+        {"services": {"scout": {"env_file": [{"path": "custom.vars", "required": False}]}}}, "", tmp_path
+    )
+    assert key_passthrough_violations({"services": {"scout": {"secrets": ["api_key"]}}}, "", tmp_path)
+    assert key_passthrough_violations(
+        {"secrets": {"api_key": {"file": "./demo/config/.env"}}, "services": {}}, "", tmp_path
+    )
+    assert key_passthrough_violations({"services": {"scout": {"environment": ["ANTHROPIC_API_KEY"]}}}, "", tmp_path)
+    assert key_passthrough_violations(
+        {"services": {"scout": {"command": ["sh", "-c", "echo ANTHROPIC_API_KEY"]}}}, "", tmp_path
+    )
+    assert key_passthrough_violations({"services": {"scout": {"image": "argus-scout"}}}, "", tmp_path) == []
 
 
 def shell_function(path: Path, name: str) -> str:
@@ -168,13 +252,32 @@ def shell_function(path: Path, name: str) -> str:
     return match.group(1)
 
 
+def strip_shell_comment(line: str) -> str:
+    """``line`` up to its comment. A ``#`` starts one only at the start of a word and outside quotes: not in
+    ``$#``, ``${#arr[@]}``, ``a#b``, ``"issue #3"`` or after a backslash. Quotes are tracked within the line."""
+    quote, i = "", 0
+    while i < len(line):
+        ch = line[i]
+        if ch == "\\" and quote != "'":
+            i += 2  # the next character is escaped, whatever it is
+            continue
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (i == 0 or line[i - 1].isspace()):
+            return line[:i]
+        i += 1
+    return line
+
+
 def live_shell_statements(body: str) -> list[str]:
     """Executable statements in a shell function body: comments and blank lines dropped."""
     out = []
     for line in body.splitlines():
-        code = line.split("#", 1)[0].rstrip()
-        if code.strip():
-            out.append(code.strip())
+        code = strip_shell_comment(line).strip()
+        if code:
+            out.append(code)
     return out
 
 
@@ -190,6 +293,15 @@ def test_live_shell_statements_ignore_commented_chmod():
     body = '  # chmod 1777 "$HERE/config/house"\n  true\n'
     assert live_shell_statements(body) == ["true"]
     assert 'chmod 1777 "$HERE/config/house"' not in live_shell_statements(body)
+
+
+def test_live_shell_statements_cut_only_at_a_real_comment():
+    """A ``#`` inside a word or a quoted string is code: cutting there hid the rest of the statement from a check."""
+    kept = ["[ $# -eq 0 ]", 'echo "issue #3"', "echo 'a # b'", "n=${#args[@]}", "echo a#b", "echo \\# not one"]
+    assert live_shell_statements("\n".join(kept)) == kept
+    assert live_shell_statements("  true # then a comment\n") == ["true"]
+    assert live_shell_statements('echo "it\'s" \'a "b"\' # trailing\n') == ['echo "it\'s" \'a "b"\'']
+    assert live_shell_statements("dc() { # shellcheck disable=SC2046\n\t# only a comment\n") == ["dc() {"]
 
 
 def test_the_simulator_sees_only_its_tariff_directory_and_runs_unprivileged(tmp_path):
@@ -214,10 +326,95 @@ def test_the_simulator_sees_only_its_tariff_directory_and_runs_unprivileged(tmp_
     assert target.stat().st_mode & 0o7777 == 0o1777
 
 
+def _demo_api_script(tmp_path: Path, curl: str, variable: str = "ARGUS_SCOUT_API_TOKEN") -> str:
+    """demo.sh's own ``token`` and ``api``, with ``curl`` defined as given and a token in a scratch .env."""
+    text = (DEMO / "demo.sh").read_text()
+    token = re.search(r"^token\(\) \{.*\}$", text, re.M)
+    assert token, "no token() in demo.sh"
+    (tmp_path / ".env").write_text(f"ANTHROPIC_API_KEY=unused\n{variable}=s3cret-token\n")
+    api = re.search(r"^api\(\) \{.*?^\}\n", text, re.S | re.M)  # its opening line carries a usage comment
+    assert api, "no api() in demo.sh"
+    return f'set -euo pipefail\nENV_FILE="{tmp_path}/.env"\n{token.group(0)}\n{api.group(0)}{curl}\n'
+
+
+@pytest.mark.parametrize("variable", ["ARGUS_SCOUT_API_TOKEN", "SCOUT_API_TOKEN"])
+def test_demo_api_keeps_the_token_out_of_curls_arguments(tmp_path, variable):
+    """Another local user can read a process's arguments (``ps``, ``/proc/<pid>/cmdline``), and the token approves
+    recommendations: it goes to curl on stdin."""
+    curl = f'curl() {{ printf "%s\\n" "$@" >"{tmp_path}/argv"; cat >"{tmp_path}/stdin"; }}'
+    script = (
+        _demo_api_script(tmp_path, curl, variable)
+        + 'SCOUT=http://scout.test\napi POST /api/reports \'{"kind": "status"}\'\n'
+    )
+    subprocess.run(["bash", "-c", script], check=True)
+    argv = (tmp_path / "argv").read_text().splitlines()
+    assert not any("s3cret-token" in arg or "Bearer" in arg for arg in argv), argv
+    assert argv[argv.index("-H") + 1] == "@-", "curl reads the header from stdin"
+    assert (tmp_path / "stdin").read_text() == "Authorization: Bearer s3cret-token\n"
+    assert (
+        "http://scout.test/api/reports" in argv and '{"kind": "status"}' in argv
+    )  # the request is otherwise as before
+
+
+@pytest.mark.skipif(shutil.which("curl") is None, reason="needs curl")
+def test_demo_api_still_sends_the_token_to_scout(tmp_path):
+    """The header read from stdin is the one a real curl sends."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    seen: list[str | None] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        script = _demo_api_script(tmp_path, "") + f"SCOUT=http://127.0.0.1:{server.server_port}\napi GET /api/x\n"
+        done = subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert done.stdout == "{}" and seen == ["Bearer s3cret-token"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "no_llm"),
+    [("evening", ""), ("status", "1"), ('x", "deliver": false, "y": "', ""), ("back\\slash 'quote' $HOME", "")],
+    ids=["default", "no-llm", "closes-the-string", "backslash-and-quotes"],
+)
+def test_demo_report_sends_report_kind_as_one_json_string(tmp_path, kind, no_llm):
+    """REPORT_KIND is the caller's text. Spliced into the body, a quote in it ended the string and the rest became
+    keys of its own (``deliver`` among them), or the body was not JSON at all."""
+    report = shell_function(DEMO / "demo.sh", "report")
+    script = (
+        f'set -euo pipefail\nnote() {{ :; }}\napi() {{ printf "%s" "$3" >"{tmp_path}/body"; echo "{{}}"; }}\n'
+        f"report() {{\n{report}}}\nreport\n"
+    )
+    env = {**os.environ, "REPORT_KIND": kind, "NO_LLM": no_llm}
+    subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True)
+    assert json.loads((tmp_path / "body").read_text()) == {"kind": kind, "deliver": True, "no_llm": bool(no_llm)}
+
+
 def test_grafana_takes_no_login_so_its_default_admin_opens_nothing():
-    env = compose_file("compose.demo.yaml")["services"]["grafana"]["environment"]
+    grafana = compose_file("compose.demo.yaml")["services"]["grafana"]
+    env = grafana["environment"]
+    # Anonymous access is off unless enabled, and the Viewer role below means nothing without it. Compared as
+    # text: compose passes an unquoted YAML true through as "True", which Grafana does not read as true.
+    assert env["GF_AUTH_ANONYMOUS_ENABLED"] == "true"
     assert env["GF_AUTH_ANONYMOUS_ORG_ROLE"] == "Viewer"
+    assert not {"GF_SECURITY_ADMIN_USER", "GF_SECURITY_ADMIN_PASSWORD"} & set(env), "no admin login is configured"
     assert env["GF_AUTH_DISABLE_LOGIN_FORM"] == "true" and env["GF_AUTH_BASIC_ENABLED"] == "false"
+    # Hard-coded loopback host: anonymous Viewer must never be published off 127.0.0.1 via an env override.
+    assert grafana["ports"] and all(str(p).startswith("127.0.0.1:") for p in grafana["ports"])
 
 
 def test_demo_is_published_on_loopback_only_and_writes_need_a_token():
@@ -225,7 +422,7 @@ def test_demo_is_published_on_loopback_only_and_writes_need_a_token():
     to reach it, so what keeps it to this machine is compose publishing that port on 127.0.0.1. Writes are on, so
     they need the token (the guards that enforce it are tested in tests/test_api_guards.py)."""
     config = load_config(CONFIG / "scout.yaml", load_env=False)
-    assert config.server.token_env == "SCOUT_API_TOKEN" and not config.server.read_only
+    assert config.server.token_env == "ARGUS_SCOUT_API_TOKEN" and not config.server.read_only
     compose = yaml.safe_load((QUICKSTART / "compose.yaml").read_text())
     assert compose["services"]["scout"]["ports"] == ["${SCOUT_PUBLISH:-127.0.0.1:8400}:8400"]
     for name in ("compose.demo.yaml", "compose.voice.yaml"):
@@ -248,6 +445,23 @@ def test_simulator_tariff_puts_the_peak_now_at_any_hour(simulator, tmp_path, hou
     local = now.replace(tzinfo=None)
     assert current_period(tariff, local).name == "peak"
     assert next_period_change(tariff, local) == ("off_peak", 40 * 60)
+
+
+def test_simulator_tariff_normalises_timezone_and_rejects_naive(simulator, tmp_path):
+    # A timezone with +02:00 offset (e.g. 14:00 local should be 12:00 UTC)
+    tz = timezone(timedelta(hours=2))
+    aware_local = datetime(2026, 1, 1, 14, 0, tzinfo=tz)
+    path = tmp_path / "tariff_aware.yaml"
+    simulator.write_tariff(path, aware_local)
+    tariff = TariffFile(str(path)).get()
+    assert tariff is not None
+    # 12:00 UTC should be peak (centred around 12:00 UTC)
+    assert current_period(tariff, datetime(2026, 1, 1, 12, 0)).name == "peak"
+
+    # Naive datetime should be rejected
+    naive = datetime(2026, 1, 1, 12, 0)
+    with pytest.raises(ValueError, match="naive datetime"):
+        simulator.write_tariff(path, naive)
 
 
 def test_simulator_scenarios(simulator):
@@ -313,7 +527,7 @@ def test_dashboard_queries_only_metrics_that_exist(simulator):
         for name in metric_names(expr):
             assert name in known or name.startswith("node_"), f"{name!r} in {expr!r} is not exported by anything"
     used = set().union(*(metric_names(e) for e in exprs))
-    assert {"scout_signal_rule_up", "scout_reports_total", "scout_recommendations", "scout_approvals_total"} <= used
+    assert {"scout_signal_rule_up", "scout_reports", "scout_recommendations", "scout_approvals_total"} <= used
 
 
 def test_dashboard_check_bites(simulator):
@@ -432,3 +646,22 @@ def test_the_simulator_listens_on_loopback_unless_compose_asks_and_publishes_on_
     command = service["command"]
     assert simulator.parse_args(command[2:]).host == "0.0.0.0"
     assert service["ports"] == ["127.0.0.1:9101:9101"]
+
+
+def test_write_tariff_cleans_up_temp_file_on_error(simulator, tmp_path):
+    tariff_path = tmp_path / "tariff.yaml"
+
+    class SimulatedError(Exception):
+        pass
+
+    import unittest.mock
+
+    with unittest.mock.patch.object(simulator, "tariff_yaml", side_effect=SimulatedError):
+        import pytest
+
+        with pytest.raises(SimulatedError):
+            simulator.write_tariff(tariff_path)
+
+    # Ensure no leftover dotfiles in tmp_path
+    dotfiles = list(tmp_path.glob(".tariff-*.yaml"))
+    assert dotfiles == []

@@ -69,6 +69,6 @@ server:
   host: 0.0.0.0                   # in the container; compose publishes the port on loopback only
   port: 8400
   read_only: true                 # refuse every write; set a token in .env before turning this off
-  token_env: SCOUT_API_TOKEN      # bearer token for writes (unset: writes are closed)
+  token_env: ARGUS_SCOUT_API_TOKEN  # bearer token for writes (unset: writes are closed)
   read_auth: false                # true: /api/* reads and /wall need the token too. Turn it on before
                                   # publishing the port anywhere but loopback

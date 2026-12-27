@@ -26,7 +26,10 @@ Scout reads three things, for every series that carries an `argus_peer` label:
 The `argus_peer` label is what makes a target a suite service. [argus-iris](https://github.com/smk762/argus-iris)
 sets it: its `GET /directory/sd` lists every running container whose compose file labels it `argus.peer`, in
 Prometheus's HTTP service-discovery format, one target per service with the labels `argus_peer`, `argus_service`,
-`node`, `container` and `argus_health_path`. The route needs no token.
+`node`, `container` and `argus_health_path`. The route needs no token: any host that can reach the broker's
+port can list those container names, nodes and health paths. Keep port 8120 reachable only from the Prometheus
+host (a network ACL, or bind iris so only that host can connect). Token-gating `/directory/sd` itself belongs
+in argus-iris; until that exists, the scrape configs cannot supply a bearer token the route would check.
 
 ### Scrape config
 
@@ -76,10 +79,15 @@ modules:
       valid_status_codes: [200]
       follow_redirects: false
       fail_if_body_not_matches_regexp:
-        - '"status"\s*:\s*"ok"'
+        - '^\s*\{(?:[^{}"]|"(?:[^"\\]|\\.)*"|\{(?:[^{}"]|"(?:[^"\\]|\\.)*"|\{(?:[^{}"]|"(?:[^"\\]|\\.)*"|\{(?:[^{}"]|"(?:[^"\\]|\\.)*")*\})*\})*\})*"status"\s*:\s*"ok"'
 ```
 
-The module succeeds only when `/health` answers `200` and its body says `"status": "ok"`. A service on
+The module succeeds only when `/health` answers `200` and its body says `"status": "ok"`. The regexp reads the
+top-level `status` field of argus-cortex's `ServiceHealth` body (`service-health-schema.json` in argus-cortex) and
+nothing else: the `\s*` takes a compact body or an indented one, and where the key sits in the body doesn't matter,
+because the part before it skips whole strings and whole objects. It skips objects up to three deep (`checks` is two);
+a service that writes anything deeper before `status` reads as `degraded`. Tests hold the regexp here and the one the
+quickstart ships to a real `ServiceHealth` body in each state, and to bodies with `status` last. A service on
 argus-cortex's `ServiceHealth` answers `200` for `ok` and `degraded` and `503` while `starting`, so the two series
 tell the four cases apart:
 
@@ -132,8 +140,8 @@ Each reading is twelve instant queries against Prometheus, run together. `argus-
 | Condition | Raised when | Summary | Default severity |
 |---|---|---|---|
 | down | nothing answered for `down_for`, and Prometheus has watched it that long: no `/health` answer and no `/metrics` scrape, or the service is no longer a target | `lens on alpha is down` | `warning` |
-| degraded | `/health` has answered, but never `ok`, for `degraded_for` | `lens on alpha is not healthy` (the body says degraded or still starting) | `warning` |
-| version change | the service reports a version it did not report earlier within `deploy_window` | `lens on alpha changed version from 0.14.2 to 0.15.0` | `info` |
+| degraded | `/health` has gone without an `ok` for `degraded_for` (it answered, but not `ok`) | `lens on alpha is not healthy` (the body says degraded or still starting) | `warning` |
+| version change | the service reports a version it did not report earlier within `deploy_window` | `lens on alpha changed version to 0.15.0` | `info` |
 | version skew | two hosts report different versions of the same peer | `lens runs different versions` (the body names them: `0.14.2 on beta, 0.15.0 on alpha`) | `notice` |
 
 ```yaml
@@ -223,7 +231,9 @@ Services
 - **No services is not an all-clear.** If Prometheus holds no series with an `argus_peer` label, the report says
   so and points here.
 
-The settings (windows, `health_job`) are the first `suite_status` source's.
+The settings (windows, `health_job`) are the first `suite_status` source's. The "Changed version in the last 1h"
+heading is its `deploy_window`, shown above at the default of 3600 seconds: set `deploy_window: 7200` and it reads
+"in the last 2h".
 
 ## What scout does not do
 

@@ -17,8 +17,8 @@ test fails if it drifts, so edit the model's descriptions, not this file. For a 
   unset, never its value.
 - **Empty sections.** A section whose keys are all commented out reads as its defaults, and an empty list as `[]`.
 - **Types.** *path*: a file path, relative to the config's directory. *env var name*: the name of a variable
-  (`SCOUT_API_TOKEN`), never the secret. *URL*: `http://` or `https://`; a trailing slash is dropped. Durations are
-  seconds.
+  (`ARGUS_SCOUT_API_TOKEN`), never the secret. *URL*: `http://` or `https://`; a trailing slash is dropped.
+  Durations are seconds.
 
 ## Top level
 
@@ -112,7 +112,7 @@ Producers POST status events to scout.
 sources:
   - kind: webhook
     name: ci
-    token_env: SCOUT_CI_TOKEN
+    token_env: ARGUS_SCOUT_CI_TOKEN
 ```
 
 ### sources: json_poll
@@ -122,7 +122,7 @@ Scout GETs a JSON endpoint on an interval and maps its fields onto status events
 | Key | Type | Default | Constraints | Description |
 |---|---|---|---|---|
 | `kind` | `json_poll` | required |  | Selects this kind. |
-| `url` | URL | required |  | The status endpoint to GET. Only this scheme, host and port are allowed (a LAN address is fine); a redirect to another host, port or scheme must pass the public-address rule. |
+| `url` | URL | required |  | The status endpoint to GET. Only this exact scheme, host and port are contacted, and a LAN address is fine for it. A redirect is a separate request: one to this same origin is followed, but one to another host, port or scheme must resolve to a public address. The LAN exemption does not apply to redirect targets. |
 | `interval` | number | `60.0` | > 0 | Seconds between polls. |
 | `items` | text or null | `null` |  | Dotted path to the list of items in the response (`data.alerts`). Unset: the response is one item. |
 | `fields` | map of text to text | `{}` |  | StatusEvent field -> dotted path within an item, e.g. `{summary: labels.alertname}`. `source` can't be mapped: a polled source's events are always its own. |
@@ -236,7 +236,7 @@ channels:
   - kind: webhook
     name: chat
     url: https://hooks.example.com/scout
-    secret_env: SCOUT_CHAT_SECRET
+    secret_env: ARGUS_SCOUT_CHAT_SECRET
     kinds: [morning, evening]
 ```
 
@@ -282,13 +282,13 @@ Needs the `mask` extra: `pip install "argus-scout[mask]"`.
 |---|---|---|---|---|
 | `kind` | `mask` | required |  | Selects this kind. |
 | `timeout` | number | `120.0` | > 0, <= 600 | Seconds the whole delivery may take: mask answers a push when the speech ends. |
-| `url` | URL | required |  | The argus-mask server. Only that scheme, host and port are contacted, with no redirects. Left out, it is the suite-wide `ARGUS_MASK_URL` (the environment, then the suite settings file; `argus_cortex.peers`). |
+| `url` | URL | required unless `ARGUS_MASK_URL` is set |  | The argus-mask server. Only that scheme, host and port are contacted, with no redirects. Left out, it is the suite-wide `ARGUS_MASK_URL` (the environment, then the suite settings file; `argus_cortex.peers`). |
 | `face` | text | required | matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` | A face id or alias the server serves. |
 | `wait_ready` | number | `0.0` | >= 0, <= 300 | Seconds to wait for a ready screen before skipping. 0: skip at once. |
 | `poll_interval` | number | `1.0` | > 0, <= 30 | Seconds between readiness checks while waiting. |
 | `seed` | integer | `0` | >= 0, <= 2147483647 | The idle layer's seed. |
-| `token_env` | env var name or null | `null` |  | Env var holding a bearer token, for a proxy in front of mask. Requires `https` (or `http` to loopback); unset: no Authorization header. |
-| `transport` | `http` \| `websocket` | `http` |  | How speech reaches mask: `http` (`POST /push`) or `websocket` (its source socket, whose hello sets the disclosure label for a cloned voice). The same host and port either way: `ws://` or `wss://` from `url`. |
+| `token_env` | env var name or null | `null` |  | Env var holding a bearer token, for a proxy in front of mask. Requires `https`, `http` to loopback, or a host listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS`. Unset: no Authorization header. |
+| `transport` | `http` \| `websocket` | `http` |  | How speech reaches mask: `http` (`POST /push`) or `websocket` (its source socket, whose hello sets the disclosure label for a cloned voice). `url` is always `http(s)://`: the socket uses the same host and port, with `ws://` for `http` and `wss://` for `https`, derived from it (`source_url`). |
 | `allow_cloned_voice` | boolean | `false` |  | http only: push speech in a cloned voice (`SpeechAudio.cloned`) anyway. Off by default: `/push` can't set mask's disclosure label, so a face would speak in a possibly real person's voice with no disclosure. Use `transport: websocket` instead, which discloses it. Ignored over websocket. |
 | `cloned_voice_consented` | boolean | `false` |  | websocket only: setting this attests that the owner of the cloned voice (`services.echo.voice_clone_id`) consented to its use. Cloned speech is then pushed with mask's disclosure label, which every viewer sees as "An AI voice of a real person, used with their consent": mask displays your claim. Scout can't verify it. Unset, cloned speech is skipped over websocket. Synthetic voices are unaffected. |
 
@@ -411,7 +411,7 @@ argus-echo, the speech server voice channels play from. See `argus_scout.channel
 
 | Key | Type | Default | Constraints | Description |
 |---|---|---|---|---|
-| `url` | URL | required |  | The engine's root, e.g. `http://echo:8000`: scout calls `/health` and `/synthesise/stream` under it. Leave it out and set `peer` to read the suite-wide URL instead. |
+| `url` | URL | required unless `peer` is set |  | The engine's root, e.g. `http://echo:8000`: scout calls `/health` and `/synthesise/stream` under it. Leave it out and set `peer` to read the suite-wide URL instead. |
 | `peer` | `xtts` \| `tts` or null | `null` |  | The engine's suite-wide name, used only when `url` is left out: `xtts` (XTTS-v2) reads `ARGUS_XTTS_URL` and `tts` (Qwen3-TTS) reads `ARGUS_TTS_URL`, from the environment or the suite settings file (`argus_cortex.peers`). Clones and speakers are per engine, so scout never guesses which one. |
 | `voice_clone_id` | text or null | `null` |  | A clone stored on that engine (clones are per engine). Wins over `speaker`. Speech in a clone is marked as cloned: the `mask` channel discloses it over `transport: websocket` when `cloned_voice_consented` attests consent, and over http refuses it unless its `allow_cloned_voice` is set. |
 | `speaker` | text or null | `null` |  | A built-in speaker (`GET /speakers` on the engine). Neither this nor a clone: the engine's default voice. |
@@ -420,6 +420,7 @@ argus-echo, the speech server voice channels play from. See `argus_scout.channel
 | `voice_description` | text or null | `null` |  | Qwen3-TTS only: a designed voice, described in words. Other engines ignore it. |
 | `emotion` | text or null | `null` |  | Qwen3-TTS only. Other engines ignore it. |
 | `speed` | number or null | `null` | > 0, <= 4 | Speaking rate (`1.0` is normal). Part of the shared request, but reserved: no engine applies it yet, so it is sent only when set and changes nothing today. |
+| `token_env` | env var name or null | `null` |  | Env var holding an argus-echo consumer's token (one of its `ECHO_CLONE_TOKENS`), sent as a bearer with each synthesis. An engine speaks in an owned clone only for the consumer that made it, so this is that consumer's token. Requires `https`, `http` to loopback, or a host listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS`. Unset: no Authorization header. |
 | `extra` | map of text to any | `{}` |  | Engine-specific request fields, passed through (Miso: `temperature`, `topk`). |
 | `format` | `pcm_s16le` \| `wav` | `pcm_s16le` |  | The audio handed to voice channels: raw 16-bit little-endian PCM, or the same in a WAV container. |
 | `timeout` | number | `60.0` | > 0, <= 600 | Seconds one synthesis may take, model warm. |
@@ -482,7 +483,7 @@ Guide: [api.md](api.md).
 | `read_only` | boolean | `true` |  | Refuse every state-changing route (webhook pushes included). Turn off only once a token is set. |
 | `allowed_origins` | list of text | `[]` |  | Browser origins on *another* host trusted to make writes (`https://ui.example`). No `Origin` header (curl, scripts) and a same-host origin whose host is an IP, `localhost` or in `trusted_hosts` are always allowed; any other cross-origin write is refused. |
 | `trusted_hosts` | list of text | `[]` |  | Host names (no scheme or port) scout may be reached by, as in `http://scout.lan:8400`. Every request whose `Host` is not an IP address, `localhost` or listed here is refused with a 400, so a DNS-rebinding page can't read the API. A name listed here is also trusted as a same-host `Origin` for writes. `/health` and `/metrics` answer any `Host`. |
-| `token_env` | env var name or null | `SCOUT_API_TOKEN` |  | Env var holding the bearer token for write routes. Unset or empty means every write route is closed. |
+| `token_env` | env var name or null | `ARGUS_SCOUT_API_TOKEN` |  | Env var holding the bearer token for write routes. Unset or empty means every write route is closed. |
 | `read_auth` | boolean | `false` |  | Require the same bearer token on the read API (`/api/*` GETs and `/wall`). Off by default: scout binds to loopback, where reaching the port is already host access. Turn it on before binding anywhere else. `/health` and `/metrics` stay open either way. |
 
 ```yaml
@@ -490,7 +491,7 @@ server:
   host: 127.0.0.1
   port: 8400
   read_only: false
-  token_env: SCOUT_API_TOKEN
+  token_env: ARGUS_SCOUT_API_TOKEN
 ```
 
 ## Environment
@@ -499,8 +500,8 @@ Not in `scout.yaml`, on purpose:
 
 | Variable | Read by | Meaning |
 |---|---|---|
-| `SCOUT_CONFIG` | `argus-scout serve` | The config file when `--config` isn't given. The container image sets `/config/scout.yaml`. |
-| the variables `*_env` keys name | scout | Secrets: tokens, API keys, HMAC keys. |
+| `ARGUS_SCOUT_CONFIG` | `argus-scout serve` | The config file when `--config` isn't given, from the process environment only. Old name, still read: `SCOUT_CONFIG`, which the container image sets to `/config/scout.yaml`; the new name wins. |
+| the variables `*_env` keys name | scout | Secrets: tokens, API keys, HMAC keys. A variable the docs call `ARGUS_SCOUT_<NAME>` is still read under its old name `SCOUT_<NAME>`, with a warning. Any other name is read exactly as `scout.yaml` gives it. |
 | `ARGUS_GPU_BROKER_URL`, `ARGUS_GPU_BROKER_TOKEN`, `ARGUS_GPU_COORDINATOR`, `ARGUS_GPU_LEASE_TIMEOUT_S`, ... | argus-cortex | The host-wide GPU coordinator every argus service on the host shares, used when `services.llm.gpu` is set. See [narrative.md](narrative.md#gpu-leases). |
 | `ARGUS_XTTS_URL`, `ARGUS_TTS_URL`, `ARGUS_MASK_URL` | scout, through `argus_cortex.peers` | The suite-wide URL of an argus-echo engine or of argus-mask, read only when `services.echo` (with `peer`) or a `mask` channel leaves its `url` out. A value that isn't an absolute http(s) URL fails `check config`, naming the variable. |
 | `ARGUS_ENV_FILE` | argus-cortex | The suite settings file: `~/.config/argus/suite.env` (mode 600), or `/etc/argus/suite.env` in a container. The `ARGUS_*` variables above may live there instead of in each service's `.env`; the environment and the `.env` beside `scout.yaml` win. `off` disables it. |

@@ -127,6 +127,13 @@ def test_map_response_with_stable_ids_and_skips():
     assert map_response(POLL, worse).events[0].event_id == mapped.events[1].event_id
 
 
+@pytest.mark.parametrize("part", ["--1", "²", "9" * 5000], ids=["two-minus-signs", "superscript-digit", "too-long"])
+def test_lookup_reads_a_segment_that_is_no_list_index_as_missing(part):
+    """Each passes ``str.isdigit`` once its minus signs are stripped, and none is a number ``int`` reads."""
+    assert lookup(ALERTS, f"data.alerts.{part}") is lookup(ALERTS, "data.nope")
+    assert lookup(ALERTS, f"data.alerts.{part}.labels") is lookup(ALERTS, "data.nope")
+
+
 AM = JsonPollSource(
     kind="json_poll",
     name="am",
@@ -205,6 +212,9 @@ def test_empty_configured_id_paths_are_rejected():
     empty = AM.model_construct(**{**AM.model_dump(), "id": []})
     mapped = map_response(empty, _am(("a", "warning"), ("b", "warning")))
     assert mapped.events == []
+    # One skip per item, so an empty ``skipped`` list can't satisfy the check below.
+    # Non-empty first: all() over an empty list is True, so the reason check alone passes when nothing was skipped.
+    assert len(mapped.skipped) == 2
     assert all("id: no paths configured" in s for s in mapped.skipped)
 
 
@@ -248,6 +258,26 @@ async def test_poll_result_is_incomplete_when_an_item_was_skipped():
         return reply({"jobs": [{"summary": "ok"}]})
 
     assert (await poll_once(cfg, fetcher=clean)).complete is True
+
+
+async def test_poll_result_is_incomplete_when_the_item_cap_cuts_the_list():
+    """A response longer than MAX_ITEMS is not the source's whole current state: resolve_missing must not run."""
+    from argus_scout.sources.json_poll import MAX_ITEMS
+
+    cfg = JsonPollSource(kind="json_poll", name="jobs", url="http://backups:8080/status", items="jobs")
+    jobs = [{"summary": f"job {i}", "event_id": f"j{i}"} for i in range(MAX_ITEMS + 1)]
+
+    async def fetcher(url, **kw):
+        return reply({"jobs": jobs})
+
+    result = await poll_once(cfg, fetcher=fetcher)
+    assert len(result) == MAX_ITEMS and result.complete is False
+
+
+def test_sources_doc_says_an_item_capped_poll_resolves_nothing():
+    text = (Path(__file__).resolve().parent.parent / "docs" / "sources.md").read_text()
+    assert "cut at the 500-item cap, is incomplete and resolves nothing" in text
+    assert "a response cut by the item cap is incomplete" in text
 
 
 def test_map_response_single_item_without_fields():
@@ -297,6 +327,17 @@ async def test_poll_once_failures_are_source_errors():
 
     with pytest.raises(SourceError, match="answered 503"):
         await poll_once(POLL, environ={"ALERTS_AUTH": "x"}, fetcher=failing)
+
+
+async def test_a_reply_nested_deeper_than_json_reads_is_a_source_error():
+    """A few thousand brackets fit well inside MAX_BYTES and make ``json.loads`` raise RecursionError, which is
+    neither a decode error nor a SourceError: the poll must report it like any other unreadable reply."""
+
+    async def fetcher(url, **kwargs):
+        return reply(b"[" * 100_000, 200)
+
+    with pytest.raises(SourceError, match="nested too deeply"):
+        await poll_once(POLL, environ={"ALERTS_AUTH": "x"}, fetcher=fetcher)
 
 
 async def test_poll_once_through_argus_cortex_net_reaches_a_lan_host():

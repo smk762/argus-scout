@@ -138,7 +138,8 @@ make docs      # regenerate docs/cli.md and docs/config.md after changing the CL
 ```
 
 Versions come from git tags (`hatch-vcs`). CI runs the shared [`argus-ci`](https://github.com/smk762/argus-ci)
-workflows, and a `v*` tag publishes to PyPI and GHCR. Scaffolded from
+workflows, and a `v*` tag publishes to PyPI and GHCR and creates a GitHub Release from
+[`CHANGELOG.md`](CHANGELOG.md). Scaffolded from
 [`argus-pkg-template`](https://github.com/smk762/argus-pkg-template); `copier update` pulls template changes.
 
 ## License

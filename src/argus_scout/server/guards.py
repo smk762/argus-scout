@@ -66,6 +66,7 @@ from starlette.routing import BaseRoute
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from argus_scout.config import ServerConfig, resolve_secret
+from argus_scout.declared import secret_setting
 from argus_scout.server.deps import get_runtime
 from argus_scout.sources import BoundSource, SourceAuthError
 
@@ -106,7 +107,8 @@ def rebind_proof(host: str) -> bool:
 
     A rebinding page is loaded from the attacker's own name, so its ``Host`` carries that name; an IP literal or
     ``localhost`` is only sent by a page loaded from that address. Mirrors argus-cortex's private
-    ``server._rebind_proof``, the rule ``cross_site_refuse`` applies to a same-host ``Origin``."""
+    ``server._rebind_proof`` (which takes the whole ``Host`` value), the rule ``cross_site_refuse`` applies to a
+    same-host ``Origin``."""
     if host == "localhost":
         return True
     try:
@@ -179,7 +181,7 @@ def bearer_dependency(server: ServerConfig) -> Dependency:
     """``auth.bearer`` on ``server.token_env``; always closed when no variable is named."""
     if not server.token_env:
         return _closed("server.token_env is not set, so this route is closed")
-    return bearer(server.token_env)
+    return bearer(secret_setting(server.token_env))
 
 
 def write_auth(server: ServerConfig) -> Dependency:

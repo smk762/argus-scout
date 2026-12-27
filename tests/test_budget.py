@@ -133,3 +133,13 @@ def test_a_state_file_that_cannot_be_written_is_logged_as_an_error(tmp_path, mon
     budget = DailyBudget({"llm": 3}, state_path=blocker / "usage.json")  # its parent is a file
     assert budget.try_consume("llm") and budget.used("llm") == 1  # counting goes on in memory
     assert logged and logged[-1][0] == "budget.save_failed" and logged[-1][1]["counts"] == {"llm": 1}
+
+
+def test_a_failing_on_change_callback_does_not_lose_the_charged_unit():
+    def boom(counts, limits):
+        raise RuntimeError("gauge down")
+
+    budget = DailyBudget({"speak": 2}, on_change=boom)
+    day = budget.reserve("speak")  # the unit is charged; the gauge failure must not turn it into a raise
+    assert day is not None
+    assert budget.used("speak") == 1

@@ -61,6 +61,9 @@ def tariff_yaml(
 ) -> str:
     """A tariff (UTC wall clock, as the demo's scout.yaml) whose ``peak`` started ``before`` ago and ends ``after``
     from now; ``off_peak`` covers the rest of the day."""
+    if now.tzinfo is None:
+        raise ValueError("naive datetime not allowed; expected UTC/aware datetime")
+    now = now.astimezone(UTC)
     start = (now - before).strftime("%H:%M")
     end = (now + after).strftime("%H:%M")
     return (
@@ -79,10 +82,17 @@ def write_tariff(path: Path, now: datetime | None = None) -> None:
     """Atomically, so scout never reads half a file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tariff-", suffix=".yaml")
-    with os.fdopen(fd, "w") as fh:
-        fh.write(tariff_yaml(now or datetime.now(UTC)))
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(tariff_yaml(now or datetime.now(UTC)))
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 class House:

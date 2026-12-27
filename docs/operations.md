@@ -10,7 +10,7 @@ argus-scout serve --config scout.yaml            # the scheduler and the HTTP AP
 docker run -v ./config:/config -p 127.0.0.1:8400:8400 ghcr.io/smk762/argus-scout
 ```
 
-The image runs `argus-scout serve --host 0.0.0.0 --port 8400` with `SCOUT_CONFIG=/config/scout.yaml`: mount your
+The image runs `argus-scout serve --host 0.0.0.0 --port 8400` with the config file `/config/scout.yaml` (set `ARGUS_SCOUT_CONFIG` to use another): mount your
 config directory at `/config`, and the default store lands beside `scout.yaml`. The process is user `scout`
 (uid 1000), so that directory must be writable by uid 1000; `docker run --user $(id -u):$(id -g)` writes the
 store as you instead. Off loopback inside the container, so publish the port on loopback or set
@@ -70,10 +70,10 @@ can no longer be redelivered, which doesn't matter past `delivery.retry_max_age`
 
 Counts live in the store, so a crash loop can't reset them and the server and the CLI share them: each charge is
 one atomic check-and-increment. They reset at midnight in `schedule.timezone`, whatever the host's clock says. At the cap, a report comes from
-its template (`fallback_reason: budget`) and speech is held back; text still goes out. Work done while serving an
-HTTP request goes over the cap and is logged, unless `budget.block_manual: true`; scheduled jobs and the CLI are
-always held to it, and so are reports written or delivered over HTTP (`POST /api/reports`,
-`/api/reports/{id}/deliver`). Watch `scout_usage_used` and `scout_usage_limit` on `/metrics`. An older scout's `usage.json`
+its template (`fallback_reason: budget`) and speech is held back; text still goes out. Scheduled jobs, the CLI, and
+reports written or delivered over HTTP (`POST /api/reports`, `/api/reports/{id}/deliver`) are always held to the
+cap, whatever `budget.block_manual` says. Other work done while serving an HTTP request goes over the cap and is
+logged, unless `budget.block_manual: true`. Watch `scout_usage_used` and `scout_usage_limit` on `/metrics`. An older scout's `usage.json`
 beside the store is imported once and renamed.
 
 ## The scheduler and its jobs
@@ -104,7 +104,8 @@ beside the store is imported once and renamed.
    it (`services.echo_url` became `services.echo.url`, for one). Fix, check again.
 4. Restart. The store migrates on open.
 
-Read the release notes for anything that changes behaviour.
+Read the [changelog](https://github.com/smk762/argus-scout/blob/dev/CHANGELOG.md) first: anything that can break a
+working setup is marked **Breaking**.
 
 ## Troubleshooting
 
@@ -124,7 +125,7 @@ argus-scout poll --config scout.yaml                # poll every polling source 
 | No briefings at all | `schedule.briefings` and `schedule.timezone`; `scout_job_last_success_timestamp_seconds{job_name=~"briefing.*"}`; the log's `briefing.due`. |
 | Briefings say "Written from a template" | The reason on the last line (and `meta.fallback_reason` in `GET /api/reports/latest`): no model configured, the daily cap, no GPU lease, or the model failed. `brief --dry-run` shows the model's error. |
 | No status updates | `GET /api/policy/explain`: each open item's `rule` says why it isn't reported (below `report.min_severity`, routed to `briefing`, acked, quiet or rest hours). A status update goes out only when an item is news (new, escalated or otherwise changed, or cleared and back); items already announced are repeated only when their `reannounce` interval has passed. |
-| A channel gets nothing | `deliver --latest --channel <NAME>`; its `kinds`, `enabled`, and `min_severity` (a report's severity is its worst item's; one with nothing open is `info`); `scout_deliveries_total{result="failed"}`. A channel that already has a report shows `duplicate`; `--force` sends again. |
+| A channel gets nothing | `deliver --latest --channel <NAME>`; its `kinds`, `enabled`, and `min_severity` (a report's severity is its worst item's; one with nothing open is `info`); `scout_deliveries{result="failed"}`. A channel that already has a report shows `duplicate`; `--force` sends again. |
 | Nothing is spoken | `services.echo` set? Rest or quiet hours, `sources.scout.channel` in the heartbeat policy, the status update's items' own voice rules (`voice.min_severity`, `speakable`, source routing, `on_change_only`), the `tts` and `speak` caps, and the voice channel's own outcome in `deliver --latest`. |
 | Signals never fire | `analyze --dry-run`: "pending" means a rule is waiting out its `for`, "unknown" means Prometheus couldn't answer the query (try it in Prometheus's UI). A rejected proposal isn't raised again until it escalates or its `rejection_ttl` passes. |
 | Pushes are refused | 403: `server.read_only` or an untrusted `Origin`; 503: no token set; 401: wrong token. See [api.md](api.md#auth-model). |

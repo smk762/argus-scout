@@ -32,7 +32,7 @@ KEY3 = 'disk-filling{instance="node-a:9100",mountpoint="/var"}'
 
 @pytest.fixture(autouse=True)
 def tokens(monkeypatch):
-    monkeypatch.setenv("SCOUT_API_TOKEN", TOKEN)
+    monkeypatch.setenv("ARGUS_SCOUT_API_TOKEN", TOKEN)
     monkeypatch.setenv("OWN_TOKEN", OWN_TOKEN)
 
 

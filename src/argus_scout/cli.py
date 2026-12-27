@@ -15,6 +15,7 @@ from argus_scout.approvals import StandingApprovals, load_rules
 from argus_scout.budget import budget_from_config
 from argus_scout.channels import Delivery, build_channels, build_dispatcher
 from argus_scout.config import CONFIG_FILE, ENV_FILE, ConfigError, ScoutConfig, load_config, resolve_secret
+from argus_scout.declared import CONFIG
 from argus_scout.engine import RecommendationEngine
 from argus_scout.heartbeat import PolicyFile, report_gate
 from argus_scout.inbox import Inbox, InvalidEvent
@@ -193,15 +194,15 @@ def init(
     if path.is_dir() or (not path.exists() and path.suffix not in (".yaml", ".yml")):
         path = path / CONFIG_FILE
     env_example = path.parent / f"{ENV_FILE}.example"
-    targets = {path: "scout.yaml", env_example: "env.example"}
+    templates = package_files("argus_scout") / "examples"
+    targets = {path: templates / "scout.yaml", env_example: templates / "env.example"}
     existing = [str(target) for target in targets if target.exists()]
     if existing and not force:
         typer.echo(f"error: {', '.join(existing)} already exists; pass --force to overwrite", err=True)
         raise typer.Exit(1)
     path.parent.mkdir(parents=True, exist_ok=True)
-    templates = package_files("argus_scout") / "examples"
     for target, template in targets.items():
-        target.write_text((templates / template).read_text())
+        target.write_text(template.read_text())
         typer.echo(f"wrote {target}")
     typer.echo(f"next: copy {env_example.name} to {ENV_FILE}, edit both, then: argus-scout check config {path}")
 
@@ -444,10 +445,10 @@ def serve(
         None,
         "--config",
         "-c",
-        envvar="SCOUT_CONFIG",
+        envvar=[CONFIG.name, *CONFIG.aliases],
         exists=True,
         dir_okay=False,
-        help="scout.yaml; refuses to start if it is invalid. The container image sets SCOUT_CONFIG=/config/scout.yaml.",
+        help="scout.yaml; refuses to start if it is invalid. In the container image: /config/scout.yaml.",
     ),
     host: str | None = typer.Option(
         None,

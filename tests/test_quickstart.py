@@ -3,6 +3,7 @@ whose services agree with that config, and pinned images."""
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from urllib.parse import urlparse
@@ -45,7 +46,7 @@ def test_check_config_passes():
 
 def test_config_is_safe_and_delivers_text(config):
     assert config.server.read_only, "writes stay off until the operator sets a token"
-    assert config.server.token_env == "SCOUT_API_TOKEN"
+    assert config.server.token_env == "ARGUS_SCOUT_API_TOKEN"
     text = [c for c in config.channels if isinstance(c, TextChannel)]
     assert text and text[0].enabled and text[0].dir == CONFIG.parent
     for name in COPIED:
@@ -127,6 +128,13 @@ def test_iris_override_scrapes_and_probes_the_directory(config, compose):
     assert re.search(pattern, '{"service":"argus-lens","status":"ok","checks":{}}')
     assert re.search(pattern, '{"status": "ok"}')
     assert not re.search(pattern, '{"status":"degraded","checks":{"store":{"ok":false}}}')
+    # A nested "status": "ok" inside checks or extra fields must never satisfy the probe on a degraded service.
+    assert not re.search(pattern, '{"service":"argus-lens","status":"degraded","checks":{"dep":{"status":"ok"}}}')
+    assert not re.search(
+        pattern,
+        '{"status":"degraded","checks":{"dep":{"ok":false,"detail":"upstream \\"status\\": \\"ok\\""}}}',
+    )
+    assert pattern in (ROOT / "docs" / "suite.md").read_text()
 
     override = yaml.safe_load((QUICKSTART / "compose.iris.yaml").read_text())
     base_mount = next(v for v in compose["services"]["prometheus"]["volumes"] if "prometheus.yml" in v)
@@ -134,3 +142,70 @@ def test_iris_override_scrapes_and_probes_the_directory(config, compose):
     assert mount.split(":")[1] == base_mount.split(":")[1] == "/etc/prometheus/prometheus.yml"
     image = override["services"]["blackbox"]["image"]
     assert re.fullmatch(r"v?\d+\.\d+\.\d+", image.rpartition(":")[2]), "pin an exact version"
+
+
+def test_the_health_regexp_reads_a_real_service_health_body():
+    """The blackbox module tells ``ok`` from ``degraded`` by this regexp alone, so it is held to the body
+    argus-cortex's ``ServiceHealth`` really writes, compact or indented, and docs/suite.md shows the one shipped."""
+    from datetime import UTC, datetime
+
+    from argus_cortex.service import DependencyCheck, ServiceHealth
+
+    blackbox = yaml.safe_load((QUICKSTART / "blackbox.yml").read_text())
+    (pattern,) = blackbox["modules"]["argus_health"]["http"]["fail_if_body_not_matches_regexp"]
+    documented = re.search(r"fail_if_body_not_matches_regexp:\n\s+- '(.+)'", (ROOT / "docs" / "suite.md").read_text())
+    assert documented and documented.group(1) == pattern
+
+    def body(status: str, indent: int | None, **checks: bool) -> str:
+        health = ServiceHealth(
+            service="argus-lens",
+            version="0.15.0",
+            status=status,
+            started_at=datetime(2026, 6, 1, tzinfo=UTC),
+            checks={name: DependencyCheck(ok=ok, detail="status ok") for name, ok in checks.items()},
+        )
+        return health.model_dump_json(indent=indent)
+
+    for indent in (None, 2):
+        assert re.search(pattern, body("ok", indent, store=True))
+        assert not re.search(pattern, body("degraded", indent, store=False, cache=True))
+        assert not re.search(pattern, body("starting", indent))
+
+
+@pytest.mark.parametrize("indent", [None, 2])
+def test_the_health_regexp_finds_status_wherever_the_key_sits(indent):
+    """JSON keys have no order, and a ``ServiceHealth`` keeps its service's own fields: objects, or text with braces
+    and quotes, may come before ``status``. Only the top-level ``status`` counts, wherever it is."""
+    blackbox = yaml.safe_load((QUICKSTART / "blackbox.yml").read_text())
+    (pattern,) = blackbox["modules"]["argus_health"]["http"]["fail_if_body_not_matches_regexp"]
+
+    def matches(before: dict, status: str, after: dict | None = None) -> bool:
+        return bool(re.search(pattern, json.dumps({**before, "status": status, **(after or {})}, indent=indent)))
+
+    said_ok = {"status": "ok"}
+    for before in (
+        {"checks": {}},
+        {"checks": {"store": {"ok": True, "latency_ms": 1.5}, "cache": {"ok": True}}, "read_only": False},
+        {"checks": {"dep": {"ok": True, "extra": said_ok}}},
+        {"checks": {"dep": said_ok}, "models": [{"name": "a"}, {"name": "b"}]},
+        {"note": 'a lone { or }, a \\ and "status": "ok"'},
+    ):
+        assert matches(before, "ok"), before
+        assert not matches(before, "degraded"), before
+        assert not matches(before, "degraded", {"last": said_ok, "checks": {"dep": said_ok}}), before
+
+
+def test_suite_doc_defines_degraded_as_time_without_an_ok():
+    """The events table and the config table must use one definition: time without an ok, not 'never ok'."""
+    text = (ROOT / "docs" / "suite.md").read_text()
+    assert "never `ok`" not in text
+    assert "without an `ok`" in text
+    assert "Seconds without an `ok` from `/health`" in text
+
+
+def test_suite_doc_states_the_unauthenticated_directory_exposure():
+    """GET /directory/sd needs no token; the operator doc must say so and how to limit who can reach it."""
+    text = (ROOT / "docs" / "suite.md").read_text()
+    assert "The route needs no token" in text
+    assert "any host that can reach the broker's" in text
+    assert "Keep port 8120 reachable only from the Prometheus" in text

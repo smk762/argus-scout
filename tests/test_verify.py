@@ -138,8 +138,7 @@ def test_a_condition_that_never_stopped_is_not_fixed_even_when_first_seen_after_
 
 def test_a_missing_key_is_inconclusive_at_once(store, clock):
     unkeyed = deployed(store, clock, key="")
-    clock.advance(minutes=15)
-    [v] = Verifier(store, clock=clock).run(answered(), [])
+    [v] = Verifier(store, clock=clock).run(answered(), [])  # no time has passed since it was deployed
     assert (v.rec_id, v.verdict) == (unkeyed.id, INCONCLUSIVE) and "not raised from a signal" in v.detail
 
 
@@ -223,7 +222,7 @@ def test_not_fixed_raises_nothing_itself_the_rules_hits_do(store, clock):
 
 @pytest.fixture(autouse=True)
 def tokens(monkeypatch):
-    monkeypatch.setenv("SCOUT_API_TOKEN", TOKEN)
+    monkeypatch.setenv("ARGUS_SCOUT_API_TOKEN", TOKEN)
 
 
 def approved(store) -> Recommendation:
