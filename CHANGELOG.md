@@ -12,6 +12,8 @@ workflow's GitHub Release takes its notes from that section and fails without on
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-27
+
 ### Added
 - `services.echo.token_env`: the argus-echo consumer token sent with each synthesis. After 0.4.0, echo
   speaks in a clone that has an owner only for that owner. If `voice_clone_id` names such a clone, set
