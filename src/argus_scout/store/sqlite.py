@@ -309,6 +309,10 @@ class SqliteStore:
                 # them (and the error still reaches the outermost block if nobody catches it).
                 # One fixed name at every depth: ROLLBACK TO and RELEASE act on the most recent savepoint of that
                 # name, so nested ones unwind as a stack, and no SQL is ever built from a string.
+                if not self._conn.in_transaction:
+                    raise sqlite3.OperationalError(
+                        "cannot run a nested store write: the outer transaction was already rolled back by SQLite"
+                    )
                 self._conn.execute("SAVEPOINT scout_tx")
                 self._tx_depth += 1
                 try:
