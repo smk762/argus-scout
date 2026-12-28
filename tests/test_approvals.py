@@ -198,6 +198,74 @@ def test_alternation_that_overlaps_on_a_character_it_does_not_name_is_refused(pa
 
 @pytest.mark.parametrize(
     "pattern",
+    [
+        r"(?a)(?:\dp|[²³]p)*z",  # ASCII \d is 0-9 only; superscripts are not in it
+        r"(?:\dp|[²³]p)*z",  # Unicode \d is decimal digits (Nd) only, not superscripts (isdigit vs isdecimal)
+        r"(?a)(?:\wp|[α-ω]p)*z",  # ASCII \w is < 128; Greek letters are disjoint
+        r"(?a)(?:\sp|[\u2003\u2028]p)*z",  # ASCII \s is [ \t\n\r\f\v]; wide space / line separator are disjoint
+        r"(?:\dp|\Dp)*z",  # \d and \D are complements
+        r"(?:\wp|\Wp)*z",  # \w and \W are complements
+        r"(?:\sp|\Sp)*z",  # \s and \S are complements
+        r"(?a)(?:\dp|\Dp)*z",
+        r"(?a)(?:\wp|\Wp)*z",
+        r"(?a)(?:\sp|\Sp)*z",
+    ],
+)
+def test_disjoint_category_alternations_are_allowed(standing, pattern):
+    """Unicode vs ASCII SRE category opcodes match the same characters ``re`` does: disjoint branches load."""
+    from argus_scout.approvals import check_pattern
+
+    assert check_pattern(pattern) == pattern
+    approvals = standing(f"rules:\n  - id: cat\n    analyzer: power\n    title_pattern: '{pattern}'\n")
+    assert [rule.title_pattern for rule in approvals.rules()] == [pattern]
+
+
+def test_matches_category_agrees_with_re_categories():
+    """Every SRE category opcode in ``re._constants`` matches the exact code points ``re`` matches, and unknown
+    values (including ``None``) return ``False``."""
+    import re
+    import re._constants as sre_constants
+
+    from argus_scout.approvals import _SAMPLE_CODES, _matches_category
+
+    assert not _matches_category(None, ord("0"))
+    assert not _matches_category(-1, ord("0"))
+
+    cases = [
+        (sre_constants.CATEGORY_DIGIT, re.compile(r"(?a)\d")),
+        (sre_constants.CATEGORY_NOT_DIGIT, re.compile(r"(?a)\D")),
+        (sre_constants.CATEGORY_UNI_DIGIT, re.compile(r"\d")),
+        (sre_constants.CATEGORY_UNI_NOT_DIGIT, re.compile(r"\D")),
+        (sre_constants.CATEGORY_SPACE, re.compile(r"(?a)\s")),
+        (sre_constants.CATEGORY_NOT_SPACE, re.compile(r"(?a)\S")),
+        (sre_constants.CATEGORY_UNI_SPACE, re.compile(r"\s")),
+        (sre_constants.CATEGORY_UNI_NOT_SPACE, re.compile(r"\S")),
+        (sre_constants.CATEGORY_WORD, re.compile(r"(?a)\w")),
+        (sre_constants.CATEGORY_NOT_WORD, re.compile(r"(?a)\W")),
+        (sre_constants.CATEGORY_LOC_WORD, re.compile(rb"(?L)\w")),
+        (sre_constants.CATEGORY_LOC_NOT_WORD, re.compile(rb"(?L)\W")),
+        (sre_constants.CATEGORY_UNI_WORD, re.compile(r"\w")),
+        (sre_constants.CATEGORY_UNI_NOT_WORD, re.compile(r"\W")),
+    ]
+    probe_codes = {*range(0x100), *_SAMPLE_CODES, ord("²"), ord("½"), 0x1C, 0x1D, 0x1E, 0x1F, 0x85, 0x2028, 0x2029}
+    for code in probe_codes:
+        assert _matches_category(sre_constants.CATEGORY_LINEBREAK, code) is (code == 0x0A)
+        assert _matches_category(sre_constants.CATEGORY_NOT_LINEBREAK, code) is (code != 0x0A)
+        is_uni_lb = (chr(code) + "x").splitlines(keepends=True)[0] != chr(code) + "x"
+        assert _matches_category(sre_constants.CATEGORY_UNI_LINEBREAK, code) is is_uni_lb
+        assert _matches_category(sre_constants.CATEGORY_UNI_NOT_LINEBREAK, code) is (not is_uni_lb)
+    for cat, compiled in cases:
+        is_bytes = isinstance(compiled.pattern, bytes)
+        for code in probe_codes:
+            if is_bytes and code >= 128:
+                continue
+            target = bytes([code]) if is_bytes else chr(code)
+            expected = compiled.fullmatch(target) is not None
+            assert _matches_category(cat, code) is expected, (cat, hex(code), expected)
+
+
+@pytest.mark.parametrize(
+    "pattern",
     ["(?:İp|[a-c]q)*x", "(?:ßp|[a-c]q)*x", "(?:[ß-ü]p|[a-c]q)*x", "(?:[İ-ı]p|[a-c]q)*x"],
     ids=["dotted-capital-i", "sharp-s", "range-from-sharp-s", "range-from-dotted-i"],
 )

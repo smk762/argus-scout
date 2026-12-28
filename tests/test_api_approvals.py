@@ -188,6 +188,7 @@ def test_a_rollback_after_the_rule_was_added_forgets_it(client, store, monkeypat
         {"scope": "analyzer", "max_impact": "high"},
         {"scope": "analyzer", "title_pattern": "("},
         {"scope": "analyzer", "title_pattern": "(a+)+$"},  # catastrophic backtracking, run every cycle
+        {"scope": "analyzer", "title_pattern": r"(?:\dp|[0-9]p)*z"},  # \d overlaps [0-9] under a repeat
         {"scope": "analyzer", "until": "2026-03-08T12:00:00"},  # naive
         {"scope": "analyzer", "until": (T0 - timedelta(minutes=1)).isoformat()},  # already past
         {"scope": "analyzer", "extra": 1},
