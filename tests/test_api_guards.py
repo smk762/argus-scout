@@ -116,7 +116,7 @@ def test_walker_flags_missing_guards_and_unseeable_routes(tmp_path):
 
 
 def test_no_token_configured_refuses_every_write(store, tmp_path, monkeypatch):
-    monkeypatch.delenv("ARGUS_SCOUT_API_TOKEN")
+    monkeypatch.delenv("ARGUS_SCOUT_API_TOKEN", raising=False)
     with scout_client(make_app(store, tmp_path)) as client:
         for method, path in write_routes(client.app):
             response = client.request(method, path, headers=AUTH, json={"by": "me"})
