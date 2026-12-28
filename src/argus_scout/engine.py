@@ -252,12 +252,14 @@ class RecommendationEngine:
         if not rec.transition(Status.PROPOSED, now=now):
             return None
         if not self._save(rec, Status.DRAFT, by=ENGINE):
-            return self.store.get_recommendation(rec.id)
+            stored = self.store.get_recommendation(rec.id)
+            return stored if stored is not None and stored.status in OPEN else None
         if self.approvals is not None and self.approvals.apply(rec, now) is not None:
             if self._save(rec, Status.PROPOSED):
                 log.info("engine.auto_approved", key=rec.key, rule=rec.approved_by_rule)
             else:
-                rec = self.store.get_recommendation(rec.id) or rec
+                stored = self.store.get_recommendation(rec.id)
+                return stored if stored is not None and stored.status in OPEN else None
         return rec
 
     def _refresh(self, rec: Recommendation, hit: SignalHit, now: datetime) -> bool:
