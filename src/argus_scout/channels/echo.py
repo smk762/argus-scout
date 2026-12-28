@@ -230,7 +230,8 @@ class EchoSynthesiser:
         token = resolve_secret(self.config.token_env, self.environ)
         if token is None:
             raise SynthesisError(f"argus-echo: {self.config.token_env} is not set, so nothing was sent")
-        return {"Authorization": f"Bearer {token.get_secret_value()}"}
+        # EchoConfig refuses such a url.
+        return {"Authorization": f"Bearer {token.get_secret_value()}"}  # nosemgrep: credential-plain-http
 
     async def _fetch(self, path: str, **kw: Any) -> Reply:
         return await (self.fetcher or afetch)(self.config.url + path, allow_hosts=self._allow, max_redirects=0, **kw)

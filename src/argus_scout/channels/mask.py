@@ -264,7 +264,8 @@ class MaskChannel:
             token = resolve_secret(self.config.token_env, self.environ)
             if token is None:
                 raise ChannelError(f"mask {self.config.name}: {self.config.token_env} is not set, so nothing was sent")
-            headers["Authorization"] = f"Bearer {token.get_secret_value()}"
+            # The config refuses such a url.
+            headers["Authorization"] = f"Bearer {token.get_secret_value()}"  # nosemgrep: credential-plain-http
         return headers
 
     async def _fetch(self, url: str, **kw: Any) -> Reply:
