@@ -13,11 +13,20 @@
   "compose-loopback",
   "cortex-copy",
   "cortex-fs-copy",
+  "cortex-private-import",
+  "cortex-read-copy",
+  "cortex-util-copy",
+  "credential-plain-http",
   "data-path-join",
   "dockerfile-user-copy",
   "entrypoints-on-top",
   "handler-scans-all",
   "handrolled-health",
+  "http-middleware",
+  "inline-atomic-write",
+  "insightface-import",
+  "inter-path-join",
+  "jsonl-splitlines",
   "missing-timeout",
   "model-call-bypass",
   "peer-url-fallback",
@@ -27,20 +36,22 @@
   "service-peer-label",
   "sibling-checkout-read",
   "silent-except",
+  "subprocess-timeout",
   "token-compare",
+  "unbounded-read",
   "urllib-scheme-allowlist"
  ],
  "entries": [
   {
-   "rule": "agent-instruction-owners",
-   "path": ".cursor/rules/agent-coding-packs.mdc",
-   "text": "---",
+   "rule": "credential-plain-http",
+   "path": "src/argus_scout/channels/webhook.py",
+   "text": "headers[\"Authorization\"] = f\"Bearer {token.get_secret_value()}\"",
    "count": 1
   },
   {
-   "rule": "agent-instruction-owners",
-   "path": "AGENTS.md",
-   "text": "<!-- ai-audit:agent-packs:start -->",
+   "rule": "credential-plain-http",
+   "path": "src/argus_scout/llm.py",
+   "text": "**({\"x-api-key\": api_key} if api_key else {}),",
    "count": 1
   }
  ]

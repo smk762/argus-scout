@@ -68,7 +68,7 @@ def clean_link(value: Any) -> str | None:
     return text
 
 
-def parse_dt(value: Any) -> datetime | None:
+def parse_dt(value: Any) -> datetime | None:  # nosemgrep: cortex-read-copy raises on a bad value, on purpose
     """An aware datetime from ISO text, a Unix timestamp or a datetime (naive is read as UTC); ``None`` for nothing.
 
     A value that is there but unusable raises :class:`ValueError`, never ``None``: callers refuse it (the inbox, a
