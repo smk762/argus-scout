@@ -189,6 +189,12 @@ def test_mark_announced_refuses_a_changed_fingerprint_or_announce_stamp(store):
         )
         is True
     )
+    # Verify the last_broadcast_at guard: calling with a stale None should be rejected
+    stored = store.get_event("nas", "disk-1")
+    assert (
+        store.mark_announced("nas", "disk-1", at=T0, fingerprint=current.fingerprint, last_broadcast_at=None) is False
+    )
+    assert store.get_event("nas", "disk-1").last_broadcast_at == stored.last_broadcast_at
 
 
 def test_datetimes_normalised_to_utc(store):
