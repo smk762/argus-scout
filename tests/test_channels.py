@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import textwrap
@@ -436,9 +437,7 @@ def documented_verifier():
     section = page[page.index("To verify a signature") :]
     code = section[section.index("```python\n") + len("```python\n") :].split("```", 1)[0]
     wrapped = (
-        "def check(request, body, secret, timestamp, seen):\n"
-        + textwrap.indent(code.rstrip() + "\n", "    ")
-        + "    return bool(ok)\n"
+        "def check(request, body, seen):\n" + textwrap.indent(code.rstrip() + "\n", "    ") + "    return bool(ok)\n"
     )
     tmp = tempfile.TemporaryDirectory()
     path = Path(tmp.name) / "documented_verifier.py"
@@ -449,15 +448,21 @@ def documented_verifier():
     spec.loader.exec_module(module)
 
     def verify(request: httpx.Request, *, body: bytes | None = None, seen: tuple[str, ...] = ()) -> bool:
-        return bool(
-            module.check(
-                request,
-                request.content if body is None else body,
-                b"shh",
-                request.headers["X-Scout-Timestamp"],
-                set(seen),
+        previous = os.environ.get("ARGUS_SCOUT_CHAT_SECRET")
+        os.environ["ARGUS_SCOUT_CHAT_SECRET"] = "shh"
+        try:
+            return bool(
+                module.check(
+                    request,
+                    request.content if body is None else body,
+                    set(seen),
+                )
             )
-        )
+        finally:
+            if previous is None:
+                os.environ.pop("ARGUS_SCOUT_CHAT_SECRET", None)
+            else:
+                os.environ["ARGUS_SCOUT_CHAT_SECRET"] = previous
 
     verify._tmpdir = tmp  # keep the loaded module's file until the verifier is gone
     return verify
@@ -563,6 +568,27 @@ async def test_the_documented_verifier_refuses_a_stale_altered_or_repeated_deliv
     fresh.headers["X-Scout-Delivery"] = "another-id"  # unsigned, so a replay can change it: the body's id decides
     assert not verify(fresh, seen=(message.key,))
     assert json.loads(fresh.content)["delivery_id"] == message.key
+
+
+async def test_documented_verifier_handles_malformed_timestamp_and_bad_body():
+    fetcher, sent = stub_fetcher(200)
+    await post(HOOK, Delivery.from_event(event()), environ=ENV, fetcher=fetcher, now=datetime.now(UTC))
+    [fresh] = sent
+    verify = documented_verifier()
+    bad_ts = httpx.Request(
+        fresh.method,
+        fresh.url,
+        headers={**fresh.headers, "X-Scout-Timestamp": "not-an-int"},
+        content=fresh.content,
+    )
+    assert verify(bad_ts) is False
+    bad_body = httpx.Request(
+        fresh.method,
+        fresh.url,
+        headers={**fresh.headers, "X-Scout-Signature": "sha256=deadbeef"},
+        content=b"not-json",
+    )
+    assert verify(bad_body) is False
 
 
 async def test_webhook_payload_and_signature():

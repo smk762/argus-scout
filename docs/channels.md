@@ -226,12 +226,19 @@ valid as it is. Two checks close that:
   not: someone replaying a request can change the header, but not the id in the body.
 
 ```python
-import hashlib, hmac, json, time
-timestamp = request.headers["X-Scout-Timestamp"]  # body: the raw bytes of the request
+import hashlib, hmac, json, os, time
+secret = os.environ["ARGUS_SCOUT_CHAT_SECRET"].encode()  # raw bytes of secret_env
+timestamp = request.headers.get("X-Scout-Timestamp", "")  # body: the raw bytes of the request
+signature = request.headers.get("X-Scout-Signature", "")
 expected = "sha256=" + hmac.new(secret, timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+try:
+    ts = int(timestamp)
+except ValueError:
+    ts = None
 ok = (
-    hmac.compare_digest(expected, request.headers["X-Scout-Signature"])
-    and abs(time.time() - int(timestamp)) <= 300
+    hmac.compare_digest(expected, signature)
+    and ts is not None
+    and abs(time.time() - ts) <= 300
     and json.loads(body)["delivery_id"] not in seen  # the ids you already took, kept at least as long as the window
 )
 ```
