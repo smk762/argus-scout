@@ -453,12 +453,21 @@ HOST_TABLE = [
     "host:notaport",
     "user@127.0.0.1",
     "127.0.0.1/x",
+    "evil.example@localhost",
+    "localhost:99999",
+    "localhost?x",
+    "localhost#x",
+    "localhost\\x",
 ]
 
 
 # Where cortex 0.23 reads a Host differently from 0.22: it strips a trailing DNS dot and counts inet_aton
 # shorthand as an address. scout refuses these as names, which is the stricter answer.
 CORTEX_VERSIONS_DIFFER = {"localhost.", "EVIL.Example.", "0x7f.1", "2130706433"}
+
+# Not a Host at all. scout refuses each one; cortex does from the release with argus-cortex#439, and before it read a
+# host out of them.
+MALFORMED = set(HOST_TABLE[HOST_TABLE.index("a b") :])
 
 
 def test_host_rule_matches_argus_cortex():
@@ -473,6 +482,9 @@ def test_host_rule_matches_argus_cortex():
         pytest.skip("argus_cortex.server no longer has _host_name/_rebind_proof: compare with its public helper")
     for host in HOST_TABLE:
         ours, theirs = host_name(host), theirs_name(host)
+        if host in MALFORMED:
+            assert ours is None, host
+            continue
         if host in CORTEX_VERSIONS_DIFFER:
             assert ours.rstrip(".") == theirs.rstrip("."), host
             assert not rebind_proof(ours) or theirs_proof(host), host  # never looser than cortex

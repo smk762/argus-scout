@@ -95,11 +95,18 @@ def _mark(dep: Any, kind: str) -> Any:
 def host_name(hostport: str) -> str | None:
     """The host of a ``Host`` value (``h``, ``h:80``, ``[::1]:80``), lower-cased; None if it doesn't parse.
 
+    A value with userinfo, a path, a query, a fragment, whitespace or a bad port isn't a ``Host``, so it is None too:
+    ``urlsplit`` would read ``evil.example@localhost`` as ``localhost``.
+
     Mirrors argus-cortex's private ``server._host_name`` (``tests/test_api_hardening.py`` checks they agree)."""
+    if any(c in "@/?#\\" or c.isspace() for c in hostport):
+        return None
     try:
-        return urlsplit("//" + hostport).hostname
+        parts = urlsplit("//" + hostport)
+        _ = parts.port  # raises on a port that isn't a number up to 65535
     except ValueError:
         return None
+    return parts.hostname
 
 
 def rebind_proof(host: str) -> bool:

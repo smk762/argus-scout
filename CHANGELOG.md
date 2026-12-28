@@ -12,6 +12,11 @@ workflow's GitHub Release takes its notes from that section and fails without on
 
 ## [Unreleased]
 
+### Security
+
+- A `Host` header with userinfo, a path, whitespace or a bad port is refused. `evil.example@localhost` was read as
+  `localhost` and let through.
+
 ## [0.4.0] - 2026-12-27
 
 ### Added
