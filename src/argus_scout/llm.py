@@ -69,6 +69,7 @@ from typing import Any
 
 import structlog
 from argus_cortex.backends import BackendError, RemoteBackend
+from argus_cortex.net import PLAIN_HTTP_KEY_HOSTS_VAR, plaintext_credential_host
 
 from argus_scout.budget import DailyBudget
 from argus_scout.config import LLMConfig, resolve_secret
@@ -353,8 +354,18 @@ class AnthropicBackend(TextBackend):
         self.headers = {
             "anthropic-version": ANTHROPIC_VERSION,
             "anthropic-beta": ANTHROPIC_FALLBACK_BETA,
-            **({"x-api-key": api_key} if api_key else {}),
         }
+        if api_key:
+            target = plaintext_credential_host(self.base_url) if self.base_url else None
+            if target is not None:
+                log.warning(
+                    "llm.plaintext_api_key_dropped",
+                    backend=self.name,
+                    target=target,
+                    allow_var=PLAIN_HTTP_KEY_HOSTS_VAR,
+                )
+            else:
+                self.headers["x-api-key"] = api_key  # nosemgrep: credential-plain-http
 
     def at(self, base_url: str) -> TextBackend:
         if base_url.rstrip("/") == self.base_url:

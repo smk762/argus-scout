@@ -358,3 +358,38 @@ def test_anthropic_config_refuses_what_the_api_would(kw, message):
 def test_effort_is_anthropic_only():
     with pytest.raises(ValueError, match="effort is for backend anthropic"):
         LLMConfig(backend="ollama", base_url="http://ollama:11434", model="m", effort="low")
+
+
+def test_anthropic_drops_api_key_over_plain_http_unless_loopback_or_listed(monkeypatch):
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    seen: list[httpx.Request] = []
+    backend = stub(
+        AnthropicBackend("http://proxy.lan:8000/v1", "m", api_key="sk-secret"), lambda r: anthropic_reply(), seen
+    )
+    backend.complete(PROMPT, max_tokens=100)
+    assert "x-api-key" not in seen[-1].headers
+
+    routed = stub(
+        AnthropicBackend("https://api.anthropic.invalid/v1", "m", api_key="sk-secret").at("http://proxy.lan:8000/v1"),
+        lambda r: anthropic_reply(),
+        seen,
+    )
+    routed.complete(PROMPT, max_tokens=100)
+    assert "x-api-key" not in seen[-1].headers
+
+    loopback = stub(
+        AnthropicBackend("http://127.0.0.1:8000/v1", "m", api_key="sk-secret"),
+        lambda r: anthropic_reply(),
+        seen,
+    )
+    loopback.complete(PROMPT, max_tokens=100)
+    assert seen[-1].headers["x-api-key"] == "sk-secret"
+
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "proxy.lan:8000")
+    listed = stub(
+        AnthropicBackend("http://proxy.lan:8000/v1", "m", api_key="sk-secret"),
+        lambda r: anthropic_reply(),
+        seen,
+    )
+    listed.complete(PROMPT, max_tokens=100)
+    assert seen[-1].headers["x-api-key"] == "sk-secret"
