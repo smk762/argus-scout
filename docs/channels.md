@@ -1,8 +1,13 @@
 # Delivery channels
 
 Scout delivers every report it writes (scheduled briefings and status reports) to the channels in `scout.yaml`.
-Channels only deliver: none of them acts on a monitored host, and the only outbound HTTP is to a channel's own
-configured URL, through `argus_cortex.net`. Every key is also listed in the [config reference](config.md#channels).
+Channels only deliver: none of them acts on a monitored host. HTTP delivery channels (`webhook`, and `mask` over
+`transport: http`) contact only their own configured URL through `argus_cortex.net.afetch`; `mask` over
+`transport: websocket` resolves its configured host once and checks the addresses with `argus_cortex.net.check_url`
+(and may read its URL from `ARGUS_MASK_URL`); `snapcast` uses TCP JSON-RPC to its configured host. When voice channels
+are enabled, scout also contacts `services.echo` (argus-echo, configured by `url` or the suite-wide `ARGUS_XTTS_URL` /
+`ARGUS_TTS_URL` variables through `argus_cortex.peers`) for `GET /health` and `POST /synthesise/stream`, also
+through `argus_cortex.net.afetch`. Every key is also listed in the [config reference](config.md#channels).
 
 ```yaml
 channels:
