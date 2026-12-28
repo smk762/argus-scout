@@ -122,6 +122,95 @@ def test_a_leftover_draft_is_proposed_on_the_next_cycle(engine, store):
     assert [r.id for r in report.refreshed] == [rec.id]
 
 
+def test_failed_draft_promotion_never_refreshes_a_closed_recommendation(engine, store, clock):
+    rec = Recommendation(
+        title="/data on node-a:9100 is 90% full",
+        action="Free space on /data.",
+        rationale="",
+        impact="low",
+        confidence=Confidence.HIGH,
+        analyzer="disk-filling",
+        severity=Severity.WARNING,
+        key=KEY,
+        created_at=T0,
+        updated_at=T0,
+        last_seen_at=T0,
+    )
+    store.save_recommendation(rec, by="engine")
+    clock.advance(hours=1)
+    real = store.save_recommendation
+    raced = {"done": False}
+
+    def reject_first(r, *, expected_status=None, expected_revision=None, **kwargs):
+        if not raced["done"] and expected_status is Status.DRAFT:
+            raced["done"] = True
+            concurrent = store.get_recommendation(r.id)
+            assert concurrent is not None and concurrent.transition(Status.PROPOSED, now=T0)
+            real(concurrent, expected_status=Status.DRAFT, expected_revision=concurrent.revision, by="engine")
+            concurrent = store.get_recommendation(r.id)
+            assert concurrent is not None and concurrent.reject("not needed", now=T0)
+            real(concurrent, expected_status=Status.PROPOSED, expected_revision=concurrent.revision, by="alice")
+        return real(r, expected_status=expected_status, expected_revision=expected_revision, **kwargs)
+
+    store.save_recommendation = reject_first
+    try:
+        report = engine.run_cycle(ran(hit(value=98.0, severity=Severity.CRITICAL)))
+    finally:
+        store.save_recommendation = real
+
+    assert report.refreshed == []
+    stored = store.get_recommendation(rec.id)
+    assert stored is not None
+    assert stored.status is Status.REJECTED
+    assert stored.updated_at == T0
+    assert stored.severity is Severity.WARNING
+    assert stored.evidence == []
+
+
+def test_failed_standing_approval_after_draft_promotion_never_refreshes_closed_rec(store, clock, write_file):
+    path = write_file("approvals.yaml", "rules:\n  - id: disks\n    analyzer: disk-filling\n    max_impact: low\n")
+    engine = RecommendationEngine(store, StandingApprovals(path), clock=clock)
+    rec = Recommendation(
+        title="/data on node-a:9100 is 90% full",
+        action="Free space on /data.",
+        rationale="",
+        impact="low",
+        confidence=Confidence.HIGH,
+        analyzer="disk-filling",
+        severity=Severity.WARNING,
+        key=KEY,
+        created_at=T0,
+        updated_at=T0,
+        last_seen_at=T0,
+    )
+    store.save_recommendation(rec, by="engine")
+    clock.advance(hours=1)
+    real = store.save_recommendation
+    raced = {"done": False}
+
+    def reject_before_auto_approve(r, *, expected_status=None, expected_revision=None, **kwargs):
+        if not raced["done"] and expected_status is Status.PROPOSED and r.status is Status.APPROVED:
+            raced["done"] = True
+            concurrent = store.get_recommendation(r.id)
+            assert concurrent is not None and concurrent.reject("rejected in race", now=T0)
+            real(concurrent, expected_status=Status.PROPOSED, expected_revision=concurrent.revision, by="alice")
+        return real(r, expected_status=expected_status, expected_revision=expected_revision, **kwargs)
+
+    store.save_recommendation = reject_before_auto_approve
+    try:
+        report = engine.run_cycle(ran(hit(value=98.0, severity=Severity.CRITICAL)))
+    finally:
+        store.save_recommendation = real
+
+    assert report.refreshed == []
+    stored = store.get_recommendation(rec.id)
+    assert stored is not None
+    assert stored.status is Status.REJECTED
+    assert stored.updated_at == T0
+    assert stored.severity is Severity.WARNING
+    assert stored.evidence == []
+
+
 def test_same_key_refreshes_never_duplicates(engine, store, clock):
     [rec] = engine.run_cycle(ran(hit())).new
     clock.advance(minutes=15)
