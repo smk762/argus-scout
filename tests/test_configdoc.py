@@ -137,3 +137,11 @@ def test_mask_token_env_documents_the_plain_http_allow_list():
     echo = describe(cfg.EchoConfig, "token_env", cfg.EchoConfig.model_fields["token_env"])
     assert "ARGUS_PLAIN_HTTP_KEY_HOSTS" in echo
     assert text in DOC.read_text()
+
+
+def test_llm_api_key_env_documents_required_for_anthropic():
+    from argus_scout.configdoc import table
+
+    row = next(line for line in table(cfg.LLMConfig, _links()).splitlines() if line.startswith("| `api_key_env` |"))
+    assert "required for `anthropic`" in row, row
+    assert row in DOC.read_text()

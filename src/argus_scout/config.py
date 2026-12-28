@@ -593,7 +593,8 @@ class LLMConfig(_Section):
     model: Name
     """The model name the server knows it by."""
     api_key_env: EnvName | None = None
-    """Env var holding an API key, sent as a bearer token (hosted backends). Unset: no key."""
+    """Env var holding an API key (bearer token for ``openai``/``ollama``; ``x-api-key`` for ``anthropic``). Required
+    when ``backend: anthropic`` (enforced by ``check config``); optional for other backends (unset: no key)."""
     timeout: float = Field(default=120.0, gt=0, description="Seconds before one model call gives up.")
     max_tokens: int | None = Field(default=None, gt=0)
     """Most tokens one report may generate, every kind. Unset: per kind, 800 for ``morning`` and ``evening``,

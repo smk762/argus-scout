@@ -214,10 +214,11 @@ def _cell(text: str) -> str:
     return _one_line(text).replace("|", "\\|")
 
 
-# A required field that another key can stand in for: its Default cell says so, since the bare "required" is wrong.
+# Fields whose Default cell needs extra context beyond the bare Pydantic default or "required".
 _REQUIRED_UNLESS: dict[tuple[type, str], str] = {
     (cfg.EchoConfig, "url"): "required unless `peer` is set",
     (MaskConfig, "url"): "required unless `ARGUS_MASK_URL` is set",
+    (cfg.LLMConfig, "api_key_env"): "`null` (required for `anthropic`)",
 }
 
 

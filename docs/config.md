@@ -366,7 +366,7 @@ Guide: [narrative.md](narrative.md).
 | `backend` | `ollama` \| `openai` \| `anthropic` | required |  | `ollama` (Ollama's `/api/chat`), `openai` (any OpenAI-compatible `/chat/completions`) or `anthropic` (the Claude Messages API). |
 | `base_url` | URL | required |  | The model server. For `openai`, include the API prefix: `http://llm:8000/v1`. For `anthropic`, `https://api.anthropic.com/v1`. |
 | `model` | text | required |  | The model name the server knows it by. |
-| `api_key_env` | env var name or null | `null` |  | Env var holding an API key, sent as a bearer token (hosted backends). Unset: no key. |
+| `api_key_env` | env var name or null | `null` (required for `anthropic`) |  | Env var holding an API key (bearer token for `openai`/`ollama`; `x-api-key` for `anthropic`). Required when `backend: anthropic` (enforced by `check config`); optional for other backends (unset: no key). |
 | `timeout` | number | `120.0` | > 0 | Seconds before one model call gives up. |
 | `max_tokens` | integer or null | `null` | > 0 | Most tokens one report may generate, every kind. Unset: per kind, 800 for `morning` and `evening`, 400 for `status`, each capped at half of `context_tokens`. Set, it may be at most half of `context_tokens`: the rest is the prompt's. |
 | `context_tokens` | integer | `3072` | >= 1024 | The model's context window; prompts are cut to fit it with the output. |
