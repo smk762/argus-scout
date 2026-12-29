@@ -226,9 +226,15 @@ covers the timestamp and the body, so neither can be changed without breaking it
 valid as it is. Two checks close that:
 
 - **Reject an old timestamp.** Five minutes suits the defaults. Scout signs a delivery when it sends it and its
-  retries reuse that timestamp, so allow more if you raise `retries`, `backoff` or `timeout`.
+  retries reuse that timestamp, so raise `window` in the example if you raise `retries`, `backoff` or `timeout`.
 - **Drop repeats by the body's `delivery_id`**, not by `X-Scout-Delivery`. The body is signed and the header is
-  not: someone replaying a request can change the header, but not the id in the body.
+  not: someone replaying a request can change the header, but not the id in the body. You must record each id you
+  accept, and keep it at least until its timestamp is too old to pass. In the example, `seen` is a dict that outlives
+  the request. If several workers take deliveries, keep the ids somewhere they all share, such as a database.
+
+Answer a `repeat` with a 2xx and don't handle it again. Scout itself sends a message again when your answer was a 5xx
+or never arrived, and it takes a 4xx as a permanent refusal. If handling a message fails, remove its id from `seen`
+before you answer 5xx, or the retry looks like a repeat and the message is lost.
 
 ```python
 import hashlib, hmac, json, os, time
@@ -240,17 +246,22 @@ try:
     ts = int(timestamp)
 except ValueError:
     ts = None
-ok = hmac.compare_digest(expected, signature) and ts is not None and abs(time.time() - ts) <= 300
+now = time.time()
+window = 300  # seconds
+ok = hmac.compare_digest(expected.encode(), signature.encode()) and ts is not None and abs(now - ts) <= window
+repeat = False  # correctly signed, but already taken
 if ok:
     try:
         payload = json.loads(body)
     except (ValueError, UnicodeDecodeError):
         payload = None
-    ok = (
-        isinstance(payload, dict)
-        and isinstance(payload.get("delivery_id"), str)
-        and payload["delivery_id"] not in seen  # the ids you already took, kept at least as long as the window
-    )
+    ok = isinstance(payload, dict) and isinstance(payload.get("delivery_id"), str)
+    repeat = ok and payload["delivery_id"] in seen
+    ok = ok and not repeat
+if ok:
+    for old in [key for key in seen if seen[key] < now]:
+        del seen[old]
+    seen[payload["delivery_id"]] = ts + window  # required: without it, a captured request can be replayed
 ```
 
 ### Payload (`argus-scout.delivery`, schema version 1)

@@ -12,6 +12,7 @@ import re
 import sys
 import tempfile
 import textwrap
+import time
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import EntryPoint
 from pathlib import Path
@@ -432,13 +433,20 @@ def stub_fetcher(*statuses):
     return fetcher, seen
 
 
-def documented_verifier():
-    """The receiver-side check docs/channels.md gives, as a function: the page's own code, not a copy of it."""
+def documented_verifier(*, window: int = 300, result: str = "ok"):
+    """The receiver-side check docs/channels.md gives, as a function: the page's own code, not a copy of it.
+
+    ``window`` edits the page's one ``window = 300`` line, as a reader would; ``result`` is the variable returned.
+    """
     page = (Path(__file__).resolve().parent.parent / "docs" / "channels.md").read_text()
     section = page[page.index("To verify a signature") :]
     code = section[section.index("```python\n") + len("```python\n") :].split("```", 1)[0]
+    assert code.count("\nwindow = 300 ") == 1
+    code = code.replace("\nwindow = 300 ", f"\nwindow = {window} ")
     wrapped = (
-        "def check(request, body, seen):\n" + textwrap.indent(code.rstrip() + "\n", "    ") + "    return bool(ok)\n"
+        "def check(request, body, seen):\n"
+        + textwrap.indent(code.rstrip() + "\n", "    ")
+        + f"    return bool({result})\n"
     )
     tmp = tempfile.TemporaryDirectory()
     path = Path(tmp.name) / "documented_verifier.py"
@@ -448,7 +456,7 @@ def documented_verifier():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
-    def verify(request: httpx.Request, *, body: bytes | None = None, seen: tuple[str, ...] = ()) -> bool:
+    def verify(request: httpx.Request, *, body: bytes | None = None, seen: dict[str, float] | None = None) -> bool:
         previous = os.environ.get("ARGUS_SCOUT_CHAT_SECRET")
         os.environ["ARGUS_SCOUT_CHAT_SECRET"] = "shh"
         try:
@@ -456,7 +464,7 @@ def documented_verifier():
                 module.check(
                     request,
                     request.content if body is None else body,
-                    set(seen),
+                    {} if seen is None else seen,
                 )
             )
         finally:
@@ -565,45 +573,102 @@ async def test_the_documented_verifier_refuses_a_stale_altered_or_repeated_deliv
     assert not verify(stale), "a correctly signed delivery from ten minutes ago is a replay"
     assert not verify(fresh, body=fresh.content.replace(b"chat", b"chit"))
     fresh.headers["X-Scout-Delivery"] = "another-id"  # unsigned, so a replay can change it: the body's id decides
-    assert not verify(fresh, seen=(message.key,))
+    assert not verify(fresh, seen={message.key: time.time() + 300})
     assert json.loads(fresh.content)["delivery_id"] == message.key
 
 
+def altered(request: httpx.Request, *, body: bytes | None = None, **headers: str) -> httpx.Request:
+    """``request`` with ``headers`` (``X_Scout_Signature=...``) replaced, whatever their case, and perhaps another body.
+
+    Merging into a plain dict keeps both spellings of a header, and httpx joins them into one value that is always bad.
+    """
+    changed = httpx.Headers(request.headers)
+    del changed["Content-Length"]  # httpx sets it again for the new body
+    for name, value in headers.items():
+        changed[name.replace("_", "-")] = value
+    return httpx.Request(
+        request.method, request.url, headers=changed, content=request.content if body is None else body
+    )
+
+
 async def test_documented_verifier_handles_malformed_timestamp_and_bad_body():
+    """Each request here is correctly signed, so only the check it is named for can refuse it."""
     fetcher, sent = stub_fetcher(200)
     await post(HOOK, Delivery.from_event(event()), environ=ENV, fetcher=fetcher, now=datetime.now(UTC))
     [fresh] = sent
     verify = documented_verifier()
-    bad_ts = httpx.Request(
-        fresh.method,
-        fresh.url,
-        headers={**fresh.headers, "X-Scout-Timestamp": "not-an-int"},
-        content=fresh.content,
-    )
-    assert verify(bad_ts) is False
+
+    def signed(timestamp: str, body: bytes) -> httpx.Request:
+        request = altered(fresh, body=body, X_Scout_Timestamp=timestamp, X_Scout_Signature=sign("shh", timestamp, body))
+        assert request.headers.get_list("X-Scout-Timestamp") == [timestamp]
+        assert request.headers.get_list("X-Scout-Signature") == [sign("shh", timestamp, body)]
+        return request
+
     timestamp = fresh.headers["X-Scout-Timestamp"]
+    assert verify(signed(timestamp, fresh.content)) is True  # built the same way, a good one passes
+    assert verify(signed("not-an-int", fresh.content)) is False
     for raw_body in (b"not-json", b"[]", b"{}"):
-        signed_bad_body = httpx.Request(
-            fresh.method,
-            fresh.url,
-            headers={**fresh.headers, "X-Scout-Signature": sign("shh", timestamp, raw_body)},
-            content=raw_body,
-        )
-        assert verify(signed_bad_body) is False
+        assert verify(signed(timestamp, raw_body)) is False, raw_body
 
 
 async def test_documented_verifier_rejects_bad_signature():
     fetcher, sent = stub_fetcher(200)
     await post(HOOK, Delivery.from_event(event()), environ=ENV, fetcher=fetcher, now=datetime.now(UTC))
     [fresh] = sent
+    bad_sig = altered(fresh, X_Scout_Signature="sha256=deadbeef")
+    assert bad_sig.headers.get_list("X-Scout-Signature") == ["sha256=deadbeef"]
+    assert documented_verifier()(bad_sig) is False
+
+
+async def test_documented_verifier_records_what_it_accepts_until_the_window_closes():
+    fetcher, sent = stub_fetcher(200)
+    message = Delivery.from_event(event())
+    await post(HOOK, message, environ=ENV, fetcher=fetcher, now=datetime.now(UTC))
+    [fresh] = sent
     verify = documented_verifier()
-    bad_sig = httpx.Request(
-        fresh.method,
-        fresh.url,
-        headers={**fresh.headers, "X-Scout-Signature": "sha256=deadbeef"},
-        content=fresh.content,
-    )
-    assert verify(bad_sig) is False
+    expired, live = time.time() - 1, time.time() + 60
+    seen = {"expired": expired, "live": live}
+    assert not verify(altered(fresh, X_Scout_Signature="sha256=deadbeef"), seen=seen)
+    assert seen == {"expired": expired, "live": live}  # a refused request records nothing
+    assert verify(fresh, seen=seen)
+    assert not verify(fresh, seen=seen), "the same request again is a replay"
+    # Kept for as long as its timestamp would still pass, then dropped.
+    assert seen == {"live": live, message.key: int(fresh.headers["X-Scout-Timestamp"]) + 300}
+
+
+async def test_documented_verifier_tells_a_repeat_from_a_forgery():
+    """Scout's own retry repeats the id, and a 4xx is permanent, so a receiver must know to answer it 2xx."""
+    fetcher, sent = stub_fetcher(200)
+    message = Delivery.from_event(event())
+    await post(HOOK, message, environ=ENV, fetcher=fetcher, now=datetime.now(UTC))
+    [fresh] = sent
+    is_repeat = documented_verifier(result="repeat")
+    taken = {message.key: time.time() + 300}
+    assert is_repeat(fresh, seen={}) is False
+    assert is_repeat(fresh, seen=taken) is True
+    assert is_repeat(altered(fresh, X_Scout_Signature="sha256=deadbeef"), seen=taken) is False
+
+
+async def test_documented_verifier_keeps_ids_for_a_widened_window():
+    fetcher, sent = stub_fetcher(200)
+    message = Delivery.from_event(event())
+    await post(HOOK, message, environ=ENV, fetcher=fetcher, now=datetime.now(UTC) - timedelta(minutes=10))
+    [older] = sent
+    seen: dict[str, float] = {}
+    assert not documented_verifier()(older, seen=seen)
+    assert documented_verifier(window=900)(older, seen=seen)
+    assert seen == {message.key: int(older.headers["X-Scout-Timestamp"]) + 900}
+
+
+async def test_documented_verifier_refuses_a_non_ascii_signature():
+    """``compare_digest`` raises on non-ASCII text, so comparing strings would crash the receiver on a bad header."""
+    fetcher, sent = stub_fetcher(200)
+    await post(HOOK, Delivery.from_event(event()), environ=ENV, fetcher=fetcher, now=datetime.now(UTC))
+    [fresh] = sent
+    bad_sig = altered(fresh)
+    bad_sig.headers = httpx.Headers({**bad_sig.headers, "x-scout-signature": "sha256=\u00e9"}, encoding="utf-8")
+    assert bad_sig.headers["X-Scout-Signature"] == "sha256=\u00e9"
+    assert documented_verifier()(bad_sig) is False
 
 
 async def test_webhook_payload_and_signature():
