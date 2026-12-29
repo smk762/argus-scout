@@ -433,13 +433,20 @@ def stub_fetcher(*statuses):
     return fetcher, seen
 
 
-def documented_verifier():
-    """The receiver-side check docs/channels.md gives, as a function: the page's own code, not a copy of it."""
+def documented_verifier(*, window: int = 300, result: str = "ok"):
+    """The receiver-side check docs/channels.md gives, as a function: the page's own code, not a copy of it.
+
+    ``window`` edits the page's one ``window = 300`` line, as a reader would; ``result`` is the variable returned.
+    """
     page = (Path(__file__).resolve().parent.parent / "docs" / "channels.md").read_text()
     section = page[page.index("To verify a signature") :]
     code = section[section.index("```python\n") + len("```python\n") :].split("```", 1)[0]
+    assert code.count("\nwindow = 300 ") == 1
+    code = code.replace("\nwindow = 300 ", f"\nwindow = {window} ")
     wrapped = (
-        "def check(request, body, seen):\n" + textwrap.indent(code.rstrip() + "\n", "    ") + "    return bool(ok)\n"
+        "def check(request, body, seen):\n"
+        + textwrap.indent(code.rstrip() + "\n", "    ")
+        + f"    return bool({result})\n"
     )
     tmp = tempfile.TemporaryDirectory()
     path = Path(tmp.name) / "documented_verifier.py"
@@ -627,6 +634,30 @@ async def test_documented_verifier_records_what_it_accepts_until_the_window_clos
     assert not verify(fresh, seen=seen), "the same request again is a replay"
     # Kept for as long as its timestamp would still pass, then dropped.
     assert seen == {"live": live, message.key: int(fresh.headers["X-Scout-Timestamp"]) + 300}
+
+
+async def test_documented_verifier_tells_a_repeat_from_a_forgery():
+    """Scout's own retry repeats the id, and a 4xx is permanent, so a receiver must know to answer it 2xx."""
+    fetcher, sent = stub_fetcher(200)
+    message = Delivery.from_event(event())
+    await post(HOOK, message, environ=ENV, fetcher=fetcher, now=datetime.now(UTC))
+    [fresh] = sent
+    is_repeat = documented_verifier(result="repeat")
+    taken = {message.key: time.time() + 300}
+    assert is_repeat(fresh, seen={}) is False
+    assert is_repeat(fresh, seen=taken) is True
+    assert is_repeat(altered(fresh, X_Scout_Signature="sha256=deadbeef"), seen=taken) is False
+
+
+async def test_documented_verifier_keeps_ids_for_a_widened_window():
+    fetcher, sent = stub_fetcher(200)
+    message = Delivery.from_event(event())
+    await post(HOOK, message, environ=ENV, fetcher=fetcher, now=datetime.now(UTC) - timedelta(minutes=10))
+    [older] = sent
+    seen: dict[str, float] = {}
+    assert not documented_verifier()(older, seen=seen)
+    assert documented_verifier(window=900)(older, seen=seen)
+    assert seen == {message.key: int(older.headers["X-Scout-Timestamp"]) + 900}
 
 
 async def test_documented_verifier_refuses_a_non_ascii_signature():
