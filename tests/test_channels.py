@@ -582,13 +582,29 @@ async def test_documented_verifier_handles_malformed_timestamp_and_bad_body():
         content=fresh.content,
     )
     assert verify(bad_ts) is False
-    bad_body = httpx.Request(
+    timestamp = fresh.headers["X-Scout-Timestamp"]
+    for raw_body in (b"not-json", b"[]", b"{}"):
+        signed_bad_body = httpx.Request(
+            fresh.method,
+            fresh.url,
+            headers={**fresh.headers, "X-Scout-Signature": sign("shh", timestamp, raw_body)},
+            content=raw_body,
+        )
+        assert verify(signed_bad_body) is False
+
+
+async def test_documented_verifier_rejects_bad_signature():
+    fetcher, sent = stub_fetcher(200)
+    await post(HOOK, Delivery.from_event(event()), environ=ENV, fetcher=fetcher, now=datetime.now(UTC))
+    [fresh] = sent
+    verify = documented_verifier()
+    bad_sig = httpx.Request(
         fresh.method,
         fresh.url,
         headers={**fresh.headers, "X-Scout-Signature": "sha256=deadbeef"},
-        content=b"not-json",
+        content=fresh.content,
     )
-    assert verify(bad_body) is False
+    assert verify(bad_sig) is False
 
 
 async def test_webhook_payload_and_signature():
