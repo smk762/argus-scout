@@ -16,7 +16,23 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 QUICKSTART="$(dirname "$HERE")"
 cd "$QUICKSTART"
 
-SCOUT="${SCOUT_URL:-http://127.0.0.1:8400}"
+# Compose reads .env beside compose.yaml by itself, so this script must read it too: with a port moved there and not
+# here, the API token would go to whatever else answers on 8400. As with compose, an exported variable wins.
+for name in SCOUT_URL SCOUT_PUBLISH SIMULATOR_URL GRAFANA_PORT ARGUS_XTTS_URL ARGUS_MASK_URL; do
+  if [[ -z "${!name+set}" && -f .env ]]; then
+    printf -v "$name" '%s' "$(sed -n "s/^$name=//p" .env | sed -n '$p' |
+      sed -E "s/[[:space:]]+#.*$//; s/[[:space:]]+$//; s/^\"(.*)\"$/\1/; s/^'(.*)'$/\1/")"
+  fi
+done
+
+published() { # the URL of SCOUT_PUBLISH ([HOST:]PORT); a wildcard address is reached on loopback
+  local at="${SCOUT_PUBLISH:-8400}"
+  local port="${at##*:}" host="${at%:*}"
+  case "$host" in "$at" | "" | 0.0.0.0 | "[::]") host=127.0.0.1 ;; esac
+  echo "http://$host:$port"
+}
+
+SCOUT="${SCOUT_URL:-$(published)}"
 SIM="${SIMULATOR_URL:-http://127.0.0.1:9101}"
 ENV_FILE="$HERE/config/.env"
 VOICE_MARK="$HERE/config/.voice"

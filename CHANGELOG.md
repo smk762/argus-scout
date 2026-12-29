@@ -23,6 +23,8 @@ workflow's GitHub Release takes its notes from that section and fails without on
 
 - A directory at `.scout-recent-rejections.md.tmp` in the memory directory no longer stops scout from writing its
   summary of recent rejections.
+- `demo.sh` reads `deploy/quickstart/.env`, as compose does, and follows `SCOUT_PUBLISH`. With the port moved there, it
+  sent scout's API token to whatever else was listening on 8400, and `up --voice` refused URLs that were set.
 
 ### Security
 

@@ -615,6 +615,60 @@ def test_demo_script_uses_routes_that_exist():
     assert calls - served_routes() == set()
 
 
+def run_demo(tmp_path: Path, command: list[str], dotenv: str | None, **exported: str) -> tuple[str, str]:
+    """Run a copy of demo.sh with ``dotenv`` as deploy/quickstart/.env. Returns the URLs curl got, and the output."""
+    config, stubs = tmp_path / "demo" / "config", tmp_path / "bin"
+    (config / "house").mkdir(parents=True)
+    stubs.mkdir()
+    script = tmp_path / "demo" / "demo.sh"
+    script.write_text((DEMO / "demo.sh").read_text())
+    (config / ".env").write_text("ARGUS_SCOUT_API_TOKEN=test\n")
+    if dotenv is not None:
+        (tmp_path / ".env").write_text(dotenv)
+    curl = stubs / "curl"
+    curl.write_text(
+        f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" | grep ^http >>"{tmp_path}/urls"\n'
+        'echo \'{"report": {"text": "ok", "meta": {"path": "llm"}}}\'\n'
+    )
+    curl.chmod(0o755)
+    names = ("SCOUT_URL", "SCOUT_PUBLISH", "SIMULATOR_URL", "GRAFANA_PORT", "ARGUS_XTTS_URL", "ARGUS_MASK_URL")
+    env = {k: v for k, v in os.environ.items() if k not in names}
+    env |= {"PATH": f"{stubs}:{os.environ['PATH']}", "COMPOSE": "true", **exported}
+    done = subprocess.run(["bash", str(script), *command], env=env, capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr + done.stdout
+    urls = tmp_path / "urls"
+    return (urls.read_text() if urls.exists() else ""), done.stdout
+
+
+@pytest.mark.parametrize(
+    ("dotenv", "exported", "scout"),
+    [
+        (None, {}, "http://127.0.0.1:8400"),
+        ("SCOUT_PUBLISH=127.0.0.1:18400\n", {}, "http://127.0.0.1:18400"),
+        ("SCOUT_PUBLISH=18400\n", {}, "http://127.0.0.1:18400"),
+        ("SCOUT_PUBLISH=0.0.0.0:18400\n", {}, "http://127.0.0.1:18400"),
+        ("SCOUT_PUBLISH=10.0.0.5:18400\n", {}, "http://10.0.0.5:18400"),
+        ("SCOUT_PUBLISH=1\nSCOUT_URL='http://127.0.0.1:18401'  # moved\n", {}, "http://127.0.0.1:18401"),
+        ("SCOUT_URL=http://127.0.0.1:1\n", {"SCOUT_URL": "http://127.0.0.1:18402"}, "http://127.0.0.1:18402"),
+        (None, {"SCOUT_PUBLISH": "127.0.0.1:18403"}, "http://127.0.0.1:18403"),
+    ],
+    ids=["default", "publish", "port-only", "wildcard", "address", "url-quoted", "exported-wins", "publish-exported"],
+)
+def test_demo_script_sends_the_token_where_compose_publishes_scout(tmp_path, dotenv, exported, scout):
+    """Compose reads .env, so a port moved there moved scout but not the script, which sent the token to 8400."""
+    urls, _ = run_demo(tmp_path, ["report"], dotenv, **exported)
+    assert urls.split() == [f"{scout}/api/reports"]
+
+
+def test_demo_up_takes_the_voice_urls_and_ports_from_the_env_file(tmp_path):
+    dotenv = (
+        "ARGUS_XTTS_URL=http://echo.test\nARGUS_MASK_URL=http://mask.test\nGRAFANA_PORT=13000\nSCOUT_PUBLISH=18400\n"
+    )
+    _, out = run_demo(tmp_path, ["up", "--voice"], dotenv)
+    assert "http://mask.test/?face=stock-01" in out
+    assert "http://127.0.0.1:13000/d/scout-demo" in out and "http://127.0.0.1:18400/wall" in out
+
+
 def test_the_demo_route_check_bites():
     calls = script_calls('api POST "/api/recommendations/$id/approvee"\ncurl -fsS "$SCOUT/nope?x=1"\n')
     assert calls == {("POST", "/api/recommendations/{}/approvee"), ("GET", "/nope")}
