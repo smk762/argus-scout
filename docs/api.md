@@ -174,7 +174,8 @@ Every write passes two independent layers.
    wrong is 401. `token_env: null` keeps every write route closed for good. A webhook source with its own
    `token_env` accepts only that token, and that token is good for pushes as that source only. A push to a name
    that isn't a push source (unknown, or a poller) says 404 or 405 only to a caller holding the server token; anyone
-   else gets the 401 (or 503) a push source would give, so the source list can't be probed without credentials.
+   else gets the 401 (or, with no server token, 503) that a source using the server token would give. A source with
+   its own token answers by that one: see [sources.md](sources.md#webhook) for when its name shows.
 
 To turn writes on: set the token in `.env` beside `scout.yaml`, set `server.read_only: false`, restart. Tokens are
 read on every request, so rotating one needs no restart.

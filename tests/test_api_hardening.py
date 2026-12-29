@@ -10,6 +10,7 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -278,6 +279,26 @@ def test_no_server_token_closes_unknown_and_known_sources_alike(store, tmp_path,
         poller = client.post("/api/events/poller", json={"summary": "x"})
         assert known.status_code == unknown.status_code == poller.status_code == 503
         assert known.json() == unknown.json() == poller.json()
+
+
+@pytest.mark.parametrize(
+    ("unset", "own", "others"),
+    [((), 401, 401), (("ARGUS_SCOUT_API_TOKEN",), 401, 503), (("OWN_TOKEN",), 503, 401)],
+    ids=["both-set", "no-server-token", "no-own-token"],
+)
+def test_sources_doc_says_when_a_name_shows(store, tmp_path, monkeypatch, unset, own, others):
+    for name in unset:
+        monkeypatch.delenv(name)
+    with client_for(make_app(store, tmp_path)) as client:
+        answers = {
+            name: client.post(f"/api/events/{name}", json={"summary": "x"}).status_code
+            for name in ("own", "hook", "poller", "no-such-source")
+        }
+    assert answers == {"own": own, "hook": others, "poller": others, "no-such-source": others}
+    page = " ".join((Path(__file__).resolve().parent.parent / "docs" / "sources.md").read_text().split())
+    assert "its name shows when only one of the two is set" in page
+    assert "every name answers 401" in page
+    assert "can't be probed" not in page
 
 
 # --- 4. the API docs under read_auth ---------------------------------------------------------------------------
