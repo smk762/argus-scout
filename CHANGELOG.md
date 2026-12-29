@@ -23,6 +23,13 @@ workflow's GitHub Release takes its notes from that section and fails without on
 
 - A directory at `.scout-recent-rejections.md.tmp` in the memory directory no longer stops scout from writing its
   summary of recent rejections.
+- `json_poll` items that share a summary, payload and link keep their ids when only their severity, timestamps,
+  `body_md`, speech or delivery flags change, so a severity change is an escalation rather than a new event. Those
+  items get new ids once, on the first poll after the upgrade. Set `id:` to avoid shared ids altogether.
+- The config reference says which bad `sources` and `channels` entries stop scout from starting: those of a built-in
+  kind do, `snapcast`, `mask` and plugin ones don't. It said that no bad entry did.
+- `docs/channels.md` says that `deliver --force` sends the same `delivery_id`, so a receiver that drops repeats
+  ignores it.
 - `demo.sh` reads `deploy/quickstart/.env`, as compose does, and follows `SCOUT_PUBLISH`. With the port moved there, it
   sent scout's API token to whatever else was listening on 8400, and `up --voice` refused URLs that were set.
 
@@ -34,9 +41,10 @@ workflow's GitHub Release takes its notes from that section and fails without on
   plain `http://` unless the target is loopback or listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS` (matching `mask` and `echo`),
   and the `anthropic` backend drops `x-api-key` over plain `http://` to unlisted non-loopback hosts.
 - The webhook receiver example in `docs/channels.md` refuses a non-ASCII signature instead of raising, and records
-  the ids it accepts, without which a captured request could be replayed for five minutes. It also says how to
-  answer a repeat, since scout takes a 4xx other than 408 or 429 as a permanent refusal. If you copied it, copy it
-  again, and make `seen` a dict if yours is a set.
+  the ids it accepts, without which a captured request could be replayed for five minutes. It also gives the
+  status to answer, since scout takes a 4xx other than 408 or 429 as a permanent refusal: a repeat is a 200, or a 503
+  while its first copy is still being handled, and a failed message is forgotten so that scout's retry is handled. If
+  you copied it, copy it again, make `seen` a dict if yours is a set, and add `working` and `handle`.
 
 ## [0.4.0] - 2026-12-27
 

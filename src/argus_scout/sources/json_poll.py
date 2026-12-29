@@ -30,8 +30,10 @@ never random. In order:
    reading) and the delivery flags. That leaves ``summary``, ``payload`` and ``link``. The summary is hashed as
    written (case and spacing folded), numbers included: stripping them would merge ``host1`` with ``host2``.
    If two items in one response still share an identity (the same alertname on two instances, with nothing
-   else mapped), each of those gets the hash of its whole raw item instead and a warning says to set ``id:``:
-   two conditions are never collapsed into one, at the cost of ids that change if those items' raw contents do.
+   else mapped), each of those gets the hash of its raw item instead, without the values the volatile fields above
+   were read from, and a warning says to set ``id:``. Items that differ only in those values are hashed whole. Two
+   conditions are never collapsed into one, at the cost of ids that change if the rest of those items' contents
+   do, or if another item starts or stops sharing the identity.
 
 Re-polling an unchanged item is then a refresh, and a severity change under the same identity an escalation.
 
@@ -114,6 +116,8 @@ def lookup(data: Any, path: str) -> Any:
 
 IDENTITY_FIELDS = ("summary", "payload", "link")
 """The envelope fields a derived id hashes (rule 4 in the module docs). Everything else is volatile."""
+VOLATILE_FIELDS = tuple(sorted(EVENT_FIELDS - {*IDENTITY_FIELDS, "event_id", "source"}))
+"""What a condition changes while staying the same condition: left out when colliding items are told apart."""
 ID_TEXT_MAX = 120
 
 
@@ -149,6 +153,28 @@ def _identity(envelope: dict[str, Any]) -> dict[str, Any]:
     if isinstance(identity.get("summary"), str):
         identity["summary"] = " ".join(identity["summary"].lower().split())
     return identity
+
+
+def _without(data: Any, parts: list[str]) -> Any:
+    """``data`` without the value at a dotted path's ``parts`` (``None`` in a list, so the rest keep their places).
+    Copies only what it changes."""
+    part, rest = parts[0], parts[1:]
+    if isinstance(data, dict) and part in data:
+        if rest:
+            return {**data, part: _without(data[part], rest)}
+        return {k: v for k, v in data.items() if k != part}
+    if isinstance(data, list) and _INDEX.fullmatch(part) and -len(data) <= int(part) < len(data):
+        copy = list(data)
+        copy[int(part)] = _without(copy[int(part)], rest) if rest else None
+        return copy
+    return data
+
+
+def _stable_contents(cfg: JsonPollSource, item: Any) -> Any:
+    """The raw item without the values its volatile fields were read from."""
+    for name in VOLATILE_FIELDS:
+        item = _without(item, cfg.fields.get(name, name).split("."))
+    return item
 
 
 def _envelope(cfg: JsonPollSource, item: Any) -> dict[str, Any]:
@@ -202,16 +228,19 @@ def map_response(cfg: JsonPollSource, data: Any) -> Mapped:
             continue
         parsed.append((item, not single and event.event_id == default_id, event))
     # A derived id two items share would merge two conditions into one event (and flip between them on every
-    # poll): give each of those the hash of its whole raw item instead, and say how to fix it properly.
+    # poll): tell those apart by the rest of their contents instead, and say how to fix it properly.
     derived = Counter(e.event_id for _, was_derived, e in parsed if was_derived)
-    for item, was_derived, event in parsed:
-        if was_derived and derived[event.event_id] > 1:
-            event.event_id = f"{cfg.name}:{_digest(item)}"
-        mapped.events.append(event)
+    clashing = [(item, event) for item, was_derived, event in parsed if was_derived and derived[event.event_id] > 1]
+    stable = [_digest(_stable_contents(cfg, item)) for item, _ in clashing]
+    shared = Counter(stable)
+    for (item, event), digest in zip(clashing, stable, strict=True):
+        # Only their volatile values differ: the whole item is all that is left to keep them apart.
+        event.event_id = f"{cfg.name}:{digest if shared[digest] == 1 else _digest(item)}"
+    mapped.events.extend(event for _, _, event in parsed)
     clashes = sum(n for n in derived.values() if n > 1)
     if clashes:
         mapped.warnings.append(
-            f"{clashes} items share a summary and payload, so their ids come from their whole contents; "
+            f"{clashes} items share a summary and payload, so their ids come from the rest of their contents; "
             "set id: to what identifies an item (e.g. [labels.alertname, labels.instance])"
         )
     return mapped

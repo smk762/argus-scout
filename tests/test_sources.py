@@ -162,6 +162,38 @@ def test_items_sharing_a_summary_get_distinct_stable_ids():
     assert [e.event_id for e in map_response(AM, _am(("b", "warning"), ("a", "warning"))).events] == ids[::-1]
 
 
+def test_colliding_items_keep_their_ids_when_only_volatile_values_change():
+    # Mapped (labels.severity) or under the envelope's own name (generated_at, body_md): neither is a new condition.
+    def poll(severity: str, reading: int, **extra) -> list[str]:
+        data = _am(("a", severity), ("b", "warning"))
+        data["alerts"][0] |= {"generated_at": reading, "body_md": f"{reading}h", **extra}
+        return [e.event_id for e in map_response(AM, data).events]
+
+    first = poll("warning", 1)
+    assert len(set(first)) == 2
+    assert poll("critical", 2) == first
+    # Any other key still tells the items apart, so a change there is a new id: the page says to set id:.
+    assert poll("warning", 1, updatedAt="later")[0] != first[0]
+
+
+def test_items_differing_only_in_volatile_values_are_still_two_events():
+    ids = [e.event_id for e in map_response(AM, _am(("a", "warning"), ("a", "critical"))).events]
+    assert len(set(ids)) == 2
+
+
+def test_a_volatile_field_mapped_into_a_list_is_left_out_of_a_colliding_id():
+    cfg = AM.model_copy(update={"fields": {"summary": "name", "severity": "tags.0", "body_md": "notes.0.text"}})
+
+    def poll(severity: str, text: str) -> list[str]:
+        rows = [
+            {"name": "Down", "tags": [severity, host], "notes": [{"text": text, "by": host}]} for host in ("a", "b")
+        ]
+        return [e.event_id for e in map_response(cfg, {"alerts": rows}).events]
+
+    assert len(set(poll("warning", "x"))) == 2
+    assert poll("critical", "y") == poll("warning", "x")
+
+
 def test_configured_id_paths_identify_items_across_severity_changes():
     cfg = AM.model_copy(update={"id": ["labels.alertname", "labels.instance"]})
     events = map_response(cfg, _am(("a", "warning"), ("b", "warning"))).events

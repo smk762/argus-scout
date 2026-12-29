@@ -53,6 +53,9 @@ names its worst item), and it counts as `quiet_exempt` when any item in it is.
   report again (a retry, the CLI, a restart) skips the channels that already have it. `--force` sends again anyway;
   when a forced send succeeds, the store records it with `INSERT OR IGNORE`, keeping the existing `ok` row so the
   one-successful-row invariant still holds (a failed forced send still appends a failure row).
+  A forced copy carries the **same `delivery_id`** as the first, so a webhook receiver that drops repeats answers 2xx
+  and does nothing with it for as long as it remembers that id. Scout then reports the send as delivered. To have the
+  receiver handle a report again, make it forget the id first.
 - **Concurrently and in isolation.** Every channel runs at the same time under its own timeout. A channel that
   fails, hangs or raises is logged, counted (`scout_deliveries{channel,result}` on `/metrics`) and
   recorded as a failure. The other channels are unaffected, and the redelivery sweep (below) tries the failed
@@ -233,11 +236,14 @@ valid as it is. Two checks close that:
   the request. If several workers take deliveries, keep the ids somewhere they all share, such as a database.
 
 Don't handle a `repeat` again. Scout itself sends a message again when your answer was a 408, a 429 or a 5xx, or never
-arrived in time; any other 4xx is a permanent refusal. So:
+arrived in time; any other 4xx is a permanent refusal. So the example ends with the `status` to answer:
 
-- Answer a repeat with a 2xx once the first copy has been handled. While the first is still being handled, answer 503:
-  a 2xx would stop scout's retries, and the message is lost if handling then fails.
-- If handling a message fails, remove its id from `seen` before you answer 5xx, or the retry looks like a repeat.
+- **401** for a bad signature, an old timestamp or a body that isn't a delivery.
+- **200** for a repeat once the first copy has been handled. While the first is still being handled, **503**: a 2xx
+  would stop scout's retries, and the message is lost if handling then fails.
+- **500** when handling fails, after removing the id from `seen`, or the retry looks like a repeat.
+
+`handle` is your own code. `working` is a set of the ids being handled now, and outlives the request as `seen` does.
 
 ```python
 import hashlib, hmac, json, os, time
@@ -260,11 +266,24 @@ if ok:
         payload = None
     ok = isinstance(payload, dict) and isinstance(payload.get("delivery_id"), str)
     repeat = ok and payload["delivery_id"] in seen
-    ok = ok and not repeat
-if ok:
+if not ok:
+    status = 401
+elif repeat:
+    status = 503 if payload["delivery_id"] in working else 200
+else:
+    delivery_id = payload["delivery_id"]
     for old in [key for key in seen if seen[key] < now]:
         del seen[old]
-    seen[payload["delivery_id"]] = ts + window  # required: without it, a captured request can be replayed
+    seen[delivery_id] = ts + window  # required: without it, a captured request can be replayed
+    working.add(delivery_id)
+    try:
+        handle(payload)
+        status = 200
+    except Exception:
+        seen.pop(delivery_id, None)  # so that scout's retry is handled, not taken for a repeat
+        status = 500
+    finally:
+        working.discard(delivery_id)
 ```
 
 ### Payload (`argus-scout.delivery`, schema version 1)

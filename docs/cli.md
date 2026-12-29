@@ -138,7 +138,7 @@ $ argus-scout deliver [OPTIONS]
 * `--latest`: Send the newest stored report (the only mode for now).
 * `-k, --kind <str>`: The newest report of this kind (default: any).
 * `--channel <list[str]>`: Send only to this channel, repeatable (default: every channel).
-* `--force`: Send again to channels that already have it.
+* `--force`: Send again to channels that already have it, under the same delivery id.
 * `--help`: Show this message and exit.
 
 ## `argus-scout serve`

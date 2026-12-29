@@ -392,7 +392,9 @@ def deliver(
     channel: list[str] | None = typer.Option(
         None, "--channel", help="Send only to this channel, repeatable (default: every channel)."
     ),
-    force: bool = typer.Option(False, "--force", help="Send again to channels that already have it."),
+    force: bool = typer.Option(
+        False, "--force", help="Send again to channels that already have it, under the same delivery id."
+    ),
 ) -> None:
     """Send a stored report to the configured channels.
 
