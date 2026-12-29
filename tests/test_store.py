@@ -549,6 +549,15 @@ def test_a_rollback_sqlite_already_did_never_replaces_the_original_error(store):
     assert store.consume_usage("2026-06-01", "llm", 10) == (True, 1)
 
 
+def test_writes_after_an_automatic_rollback_inside_transaction_are_refused(store):
+    with pytest.raises(sqlite3.OperationalError, match="rolled back"), store.transaction():
+        assert store.consume_usage("2026-06-01", "llm", 10) == (True, 1)
+        store._conn.execute("ROLLBACK")  # as SQLite does by itself on SQLITE_FULL or SQLITE_IOERR
+        store.consume_usage("2026-06-01", "voice", 10)
+    assert store.consume_usage("2026-06-01", "llm", 10) == (True, 1)
+    assert store.consume_usage("2026-06-01", "voice", 10) == (True, 1)
+
+
 def test_a_failed_call_inside_a_transaction_leaves_nothing_even_if_the_caller_goes_on(store):
     """Each store call inside transaction() is a savepoint: one that raises after writing undoes its own writes,
     so a caller that catches the error and carries on commits only what succeeded."""

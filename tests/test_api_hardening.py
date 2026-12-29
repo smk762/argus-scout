@@ -467,7 +467,25 @@ CORTEX_VERSIONS_DIFFER = {"localhost.", "EVIL.Example.", "0x7f.1", "2130706433"}
 
 # Not a Host at all. scout refuses each one; cortex does from the release with argus-cortex#439, and before it read a
 # host out of them.
-MALFORMED = set(HOST_TABLE[HOST_TABLE.index("a b") :])
+MALFORMED = {
+    "",
+    ":8400",
+    "[::1",
+    "a b",
+    "host:notaport",
+    "user@127.0.0.1",
+    "127.0.0.1/x",
+    "evil.example@localhost",
+    "localhost:99999",
+    "localhost?x",
+    "localhost#x",
+    "localhost\\x",
+}
+
+
+def test_malformed_host_set_includes_all_malformed_entries():
+    assert {"", ":8400", "[::1"} <= MALFORMED
+    assert set(HOST_TABLE) >= MALFORMED
 
 
 def test_host_rule_matches_argus_cortex():

@@ -28,6 +28,7 @@ import json
 import math
 import os
 import re
+import re._casefix as _re_casefix
 import re._constants as _sre  # re's own parser and opcodes, to vet a rule's regex (see check_pattern)
 import select
 import subprocess
@@ -171,26 +172,70 @@ def _upgrade_category_for_unicode(cat: Any) -> Any:
     }.get(cat, cat)
 
 
-def _matcher_matches_code(op: Any, av: Any, code: int, *, unicode_mode: bool = True) -> bool:
+def _case_equiv(code: int, *, unicode_mode: bool) -> frozenset[int]:
+    """Single-character case equivalents matching Python ``re`` ``IGNORECASE``.
+
+    Multi-character casefolds (``'ß' -> 'ss'``, ``'ﬁ' -> 'fi'``) are excluded because Python's ``re``
+    matches characters individually rather than expanding multi-character folds."""
+    if not unicode_mode:
+        if 65 <= code <= 90:
+            return frozenset((code, code + 32))
+        if 97 <= code <= 122:
+            return frozenset((code, code - 32))
+        return frozenset((code,))
     try:
         ch = chr(code)
     except (ValueError, OverflowError):
+        return frozenset((code,))
+    out = {code}
+    for variant in (ch.lower(), ch.upper(), ch.casefold()):
+        if len(variant) == 1:
+            out.add(ord(variant))
+    extra: set[int] = set()
+    for c in out:
+        if c in _re_casefix._EXTRA_CASES:
+            extra.update(_re_casefix._EXTRA_CASES[c])
+    out |= extra
+    for c in list(out):
+        try:
+            c_ch = chr(c)
+        except (ValueError, OverflowError):
+            continue
+        for variant in (c_ch.upper(), c_ch.lower()):
+            if len(variant) == 1:
+                out.add(ord(variant))
+    return frozenset(out)
+
+
+def _matcher_matches_code(
+    op: Any,
+    av: Any,
+    code: int,
+    *,
+    unicode_mode: bool = True,
+    ignorecase: bool = False,
+    dotall: bool = False,
+) -> bool:
+    if not (0 <= code <= sys.maxunicode):
         return False
-    folded = ch.casefold()
     if op == _sre.LITERAL:
-        try:
-            lit_ch = chr(av)
-        except (ValueError, OverflowError):
+        if not ignorecase or code == av:
             return code == av
-        return code == av or folded == lit_ch.casefold()
+        if not (0 <= av <= sys.maxunicode):
+            return False
+        return av in _case_equiv(code, unicode_mode=unicode_mode) or code in _case_equiv(av, unicode_mode=unicode_mode)
     if op == _sre.NOT_LITERAL:
-        try:
-            lit_ch = chr(av)
-        except (ValueError, OverflowError):
+        if not ignorecase:
             return code != av
-        return code != av and folded != lit_ch.casefold()
+        if code == av:
+            return False
+        if not (0 <= av <= sys.maxunicode):
+            return True
+        return av not in _case_equiv(code, unicode_mode=unicode_mode) and code not in _case_equiv(
+            av, unicode_mode=unicode_mode
+        )
     if op == _sre.ANY:
-        return code != 10
+        return True if dotall else code != 10
     if op == _sre.IN:
         negate = False
         items = av
@@ -198,29 +243,29 @@ def _matcher_matches_code(op: Any, av: Any, code: int, *, unicode_mode: bool = T
             negate = True
             items = items[1:]
         matched = False
+        equiv: frozenset[int] | None = None
         for in_op, in_av in items:
             if in_op == _sre.LITERAL:
-                try:
-                    lit_ch = chr(in_av)
-                except (ValueError, OverflowError):
-                    if code == in_av:
-                        matched = True
-                        break
-                    continue
-                if code == in_av or folded == lit_ch.casefold():
+                if code == in_av:
                     matched = True
                     break
+                if ignorecase and 0 <= in_av <= sys.maxunicode:
+                    if equiv is None:
+                        equiv = _case_equiv(code, unicode_mode=unicode_mode)
+                    if in_av in equiv or code in _case_equiv(in_av, unicode_mode=unicode_mode):
+                        matched = True
+                        break
             elif in_op in (_sre.RANGE, _sre.RANGE_UNI_IGNORE):
                 low, high = in_av
                 if low <= code <= high:
                     matched = True
                     break
-                for f in folded:
-                    if low <= ord(f) <= high:
+                if ignorecase or in_op == _sre.RANGE_UNI_IGNORE:
+                    if equiv is None:
+                        equiv = _case_equiv(code, unicode_mode=unicode_mode)
+                    if any(low <= eq <= high for eq in equiv):
                         matched = True
                         break
-                if matched:
-                    break
             elif in_op == _sre.CATEGORY:
                 cat = _upgrade_category_for_unicode(in_av) if unicode_mode else in_av
                 if _matches_category(cat, code):
@@ -236,6 +281,8 @@ def _case_variants(code: int) -> set[int]:
     codes = {code}
     for variant in (chr(code).lower(), chr(code).upper(), chr(code).casefold()):
         codes.update(ord(ch) for ch in variant)
+    if code in _re_casefix._EXTRA_CASES:
+        codes.update(_re_casefix._EXTRA_CASES[code])
     return codes
 
 
@@ -246,11 +293,11 @@ def _collect_codes(op: Any, av: Any) -> set[int]:
     spans: list[tuple[int, int]] = []
     if op in (_sre.LITERAL, _sre.NOT_LITERAL):
         spans.append((av, av))
-    elif op is _sre.IN:
+    elif op == _sre.IN:
         for in_op, in_av in av:
-            if in_op is _sre.LITERAL:
+            if in_op == _sre.LITERAL:
                 spans.append((in_av, in_av))
-            elif in_op is _sre.RANGE:
+            elif in_op in (_sre.RANGE, _sre.RANGE_UNI_IGNORE):
                 spans.append((in_av[0], in_av[1]))
     codes: set[int] = set()
     for low, high in spans:
@@ -260,42 +307,62 @@ def _collect_codes(op: Any, av: Any) -> set[int]:
     return codes
 
 
-def _subpattern_unicode(items: Any, default: bool = True) -> bool:
-    state = getattr(items, "state", None)
-    flags = getattr(state, "flags", 0)
-    if flags & re.ASCII:
-        return False
-    return default
+def _effective_flags(items: Any, flags: int | None) -> int:
+    """Return effective regex flags for ``items``.
+
+    Only read ``items.state.flags`` at the root call (``flags is None``): child ``SubPattern`` objects share
+    the root's ``state``, so re-reading it on recursion would clobber scoped inline flag overrides."""
+    if flags is not None:
+        return flags
+    raw = int(getattr(getattr(items, "state", None), "flags", 0))
+    if not (raw & (re.ASCII | re.LOCALE)):
+        raw |= re.UNICODE
+    return raw
 
 
-def _two_matchers_overlap(m1: tuple[Any, Any], m2: tuple[Any, Any]) -> bool:
+def _apply_subpattern_flags(flags: int, add_flags: int, del_flags: int) -> int:
+    updated = (flags | add_flags) & ~del_flags
+    if add_flags & re.ASCII:
+        updated &= ~re.UNICODE
+    elif add_flags & re.UNICODE:
+        updated &= ~re.ASCII
+    elif del_flags & re.ASCII:
+        updated |= re.UNICODE
+    return updated
+
+
+def _flag_kwargs(raw_flags: int | bool) -> dict[str, bool]:
+    if isinstance(raw_flags, bool):
+        return {"unicode_mode": raw_flags, "ignorecase": False, "dotall": False}
+    return {
+        "unicode_mode": bool(raw_flags & re.UNICODE) and not bool(raw_flags & re.ASCII),
+        "ignorecase": bool(raw_flags & re.IGNORECASE),
+        "dotall": bool(raw_flags & re.DOTALL),
+    }
+
+
+def _two_matchers_overlap(m1: tuple[Any, ...], m2: tuple[Any, ...]) -> bool:
     if m1 is _ANYTHING or m2 is _ANYTHING:
         return True
     op1, av1, *rest1 = m1
     op2, av2, *rest2 = m2
-    uni1 = rest1[0] if rest1 else True
-    uni2 = rest2[0] if rest2 else True
+    kw1 = _flag_kwargs(rest1[0] if rest1 else re.UNICODE)
+    kw2 = _flag_kwargs(rest2[0] if rest2 else re.UNICODE)
     if op1 == _sre.ANY and op2 == _sre.ANY:
         return True
-    if op1 == _sre.LITERAL and op2 == _sre.LITERAL:
-        try:
-            return av1 == av2 or chr(av1).casefold() == chr(av2).casefold()
-        except (ValueError, OverflowError):
-            return av1 == av2
     candidates = _collect_codes(op1, av1) | _collect_codes(op2, av2) | set(_SAMPLE_CODES)
     return any(
-        _matcher_matches_code(op1, av1, c, unicode_mode=uni1) and _matcher_matches_code(op2, av2, c, unicode_mode=uni2)
-        for c in candidates
+        _matcher_matches_code(op1, av1, c, **kw1) and _matcher_matches_code(op2, av2, c, **kw2) for c in candidates
     )
 
 
-def _first_matchers(items: Any, unicode_mode: bool | None = None) -> tuple[bool, list[tuple[Any, ...]]]:
+def _first_matchers(items: Any, flags: int | None = None) -> tuple[bool, list[tuple[Any, ...]]]:
     """Return (can_match_empty, list_of_first_char_matchers).
 
     An element this walker can't read (a backreference, whose text is whatever its group matched) counts both ways
     at once: it may be empty, and it may start with anything (:data:`_ANYTHING`), so a branch that holds one overlaps
     every other branch."""
-    uni = _subpattern_unicode(items, True if unicode_mode is None else unicode_mode)
+    eff = _effective_flags(items, flags)
     matchers: list[tuple[Any, ...]] = []
     can_be_empty = True
     for op, av in items:
@@ -303,12 +370,8 @@ def _first_matchers(items: Any, unicode_mode: bool | None = None) -> tuple[bool,
             continue
         if op == _sre.SUBPATTERN:
             _group, add_flags, del_flags, p = av
-            sub_uni = uni
-            if add_flags & re.ASCII:
-                sub_uni = False
-            elif (add_flags & re.UNICODE) or (del_flags & re.ASCII):
-                sub_uni = True
-            sub_empty, sub_matchers = _first_matchers(p, sub_uni)
+            sub_flags = _apply_subpattern_flags(eff, add_flags, del_flags)
+            sub_empty, sub_matchers = _first_matchers(p, sub_flags)
             matchers.extend(sub_matchers)
             if not sub_empty:
                 can_be_empty = False
@@ -316,7 +379,7 @@ def _first_matchers(items: Any, unicode_mode: bool | None = None) -> tuple[bool,
         elif op == _sre.BRANCH:
             branch_empty = False
             for branch in av[1]:
-                b_empty, b_matchers = _first_matchers(branch, uni)
+                b_empty, b_matchers = _first_matchers(branch, eff)
                 matchers.extend(b_matchers)
                 if b_empty:
                     branch_empty = True
@@ -325,30 +388,30 @@ def _first_matchers(items: Any, unicode_mode: bool | None = None) -> tuple[bool,
                 break
         elif op in (_sre.MAX_REPEAT, _sre.MIN_REPEAT, _sre.POSSESSIVE_REPEAT):
             low, _high, inner = av
-            inner_empty, inner_matchers = _first_matchers(inner, uni)
+            inner_empty, inner_matchers = _first_matchers(inner, eff)
             matchers.extend(inner_matchers)
             if low > 0 and not inner_empty:
                 can_be_empty = False
                 break
         elif op == _sre.ATOMIC_GROUP:
-            g_empty, g_matchers = _first_matchers(av, uni)
+            g_empty, g_matchers = _first_matchers(av, eff)
             matchers.extend(g_matchers)
             if not g_empty:
                 can_be_empty = False
                 break
         elif op == _sre.GROUPREF_EXISTS:
             _group, yes, no = av
-            yes_empty, yes_matchers = _first_matchers(yes, uni)
+            yes_empty, yes_matchers = _first_matchers(yes, eff)
             matchers.extend(yes_matchers)
             no_empty = True
             if no is not None:
-                no_empty, no_matchers = _first_matchers(no, uni)
+                no_empty, no_matchers = _first_matchers(no, eff)
                 matchers.extend(no_matchers)
             if not (yes_empty or no_empty):
                 can_be_empty = False
                 break
         elif op in (_sre.LITERAL, _sre.NOT_LITERAL, _sre.ANY, _sre.IN):
-            matchers.append((op, av, uni))
+            matchers.append((op, av, eff))
             can_be_empty = False
             break
         else:
@@ -357,12 +420,12 @@ def _first_matchers(items: Any, unicode_mode: bool | None = None) -> tuple[bool,
     return can_be_empty, matchers
 
 
-def _branches_overlap(branches: Iterable[Any], unicode_mode: bool | None = None) -> bool:
+def _branches_overlap(branches: Iterable[Any], flags: int | None = None) -> bool:
     """Whether any pair of alternation branches can match overlapping prefixes."""
     branch_list = list(branches)
     if len(branch_list) < 2:
         return False
-    parsed_branches = [_first_matchers(b, unicode_mode) for b in branch_list]
+    parsed_branches = [_first_matchers(b, flags) for b in branch_list]
     if any(can_empty for can_empty, _ in parsed_branches):
         return True
     for i in range(len(parsed_branches)):
@@ -376,7 +439,7 @@ def _branches_overlap(branches: Iterable[Any], unicode_mode: bool | None = None)
     return False
 
 
-def _nested_repeat(items: Any, outer: float = 1, unicode_mode: bool | None = None) -> bool:
+def _nested_repeat(items: Any, outer: float = 1, flags: int | None = None) -> bool:
     """Whether a parsed pattern runs something that repeats a variable number of times more than
     :data:`_MAX_OUTER_REPEATS` times over (``outer`` is the product of the enclosing repeats' upper bounds).
 
@@ -384,41 +447,37 @@ def _nested_repeat(items: Any, outer: float = 1, unicode_mode: bool | None = Non
     count against what it holds; but the engine still backtracks freely inside it while matching it, so what it
     holds is checked on its own (``(?>(a+)+b)`` is refused, ``(?>a+)+`` is not). An opcode that holds a
     subpattern and isn't handled here counts as nested, so a construct this walker doesn't know fails closed."""
-    uni = _subpattern_unicode(items, True if unicode_mode is None else unicode_mode)
+    eff = _effective_flags(items, flags)
     for op, av in items:
         if op in (_sre.MAX_REPEAT, _sre.MIN_REPEAT):
             low, high, inner = av
             if outer > _MAX_OUTER_REPEATS and high != low:
                 return True
-            if _nested_repeat(inner, outer * (math.inf if high == _sre.MAXREPEAT else high), uni):
+            if _nested_repeat(inner, outer * (math.inf if high == _sre.MAXREPEAT else high), eff):
                 return True
         elif op == _sre.POSSESSIVE_REPEAT:  # X{m,n}+ is (?>X{m,n}): its body is checked on its own
             _low, high, inner = av
-            if _nested_repeat(inner, math.inf if high == _sre.MAXREPEAT else high, uni):
+            if _nested_repeat(inner, math.inf if high == _sre.MAXREPEAT else high, eff):
                 return True
         elif op == _sre.ATOMIC_GROUP:
-            if _nested_repeat(av, 1, uni):
+            if _nested_repeat(av, 1, eff):
                 return True
         elif op == _sre.SUBPATTERN:
             _group, add_flags, del_flags, p = av
-            sub_uni = uni
-            if add_flags & re.ASCII:
-                sub_uni = False
-            elif (add_flags & re.UNICODE) or (del_flags & re.ASCII):
-                sub_uni = True
-            if _nested_repeat(p, outer, sub_uni):
+            sub_flags = _apply_subpattern_flags(eff, add_flags, del_flags)
+            if _nested_repeat(p, outer, sub_flags):
                 return True
         elif op == _sre.BRANCH:
-            if outer > _MAX_OUTER_REPEATS and _branches_overlap(av[1], uni):
+            if outer > _MAX_OUTER_REPEATS and _branches_overlap(av[1], eff):
                 return True
-            if any(_nested_repeat(branch, outer, uni) for branch in av[1]):
+            if any(_nested_repeat(branch, outer, eff) for branch in av[1]):
                 return True
         elif op in (_sre.ASSERT, _sre.ASSERT_NOT):
-            if _nested_repeat(av[1], outer, uni):
+            if _nested_repeat(av[1], outer, eff):
                 return True
         elif op == _sre.GROUPREF_EXISTS:  # (?(1)yes|no)
             _group, yes, no = av
-            if _nested_repeat(yes, outer, uni) or (no is not None and _nested_repeat(no, outer, uni)):
+            if _nested_repeat(yes, outer, eff) or (no is not None and _nested_repeat(no, outer, eff)):
                 return True
         elif any(isinstance(arg, _SubPattern) for arg in (av if isinstance(av, (tuple, list)) else (av,))):
             return True
@@ -441,7 +500,7 @@ def check_pattern(pattern: str) -> str:
     if not isinstance(pattern, str):
         raise ValueError(f"a pattern is text, not {type(pattern).__name__}")
     try:
-        parsed = _sre_parse(pattern)
+        parsed = _sre_parse(pattern, re.IGNORECASE)  # as StandingRule.matches runs it
     except (re.error, OverflowError, RecursionError) as exc:
         raise ValueError(f"not a valid regular expression: {exc}") from None
     if _nested_repeat(parsed):

@@ -264,6 +264,55 @@ def test_matches_category_agrees_with_re_categories():
             assert _matches_category(cat, code) is expected, (cat, hex(code), expected)
 
 
+def test_dotall_any_overlaps_newline_and_is_refused():
+    import re._constants as sre_constants
+
+    from argus_scout.approvals import _matcher_matches_code, check_pattern
+
+    with pytest.raises(ValueError, match="repeats a repeat"):
+        check_pattern(r"(?s)(?:.p|\np)+x")
+    with pytest.raises(ValueError, match="repeats a repeat"):
+        check_pattern(r"(?:(?s:.)p|\np)+x")
+    assert check_pattern(r"(?:.p|\np)+x") == r"(?:.p|\np)+x"
+    assert _matcher_matches_code(sre_constants.ANY, None, 10, dotall=True) is True
+    assert _matcher_matches_code(sre_constants.ANY, None, 10, dotall=False) is False
+
+
+def test_case_folding_respects_ignorecase_for_negated_and_scoped_matchers():
+    import re._constants as sre_constants
+    from re._parser import parse as sre_parse
+
+    from argus_scout.approvals import _matcher_matches_code, _nested_repeat, check_pattern
+
+    with pytest.raises(ValueError, match="repeats a repeat"):
+        check_pattern(r"(?-i:(?:[^a]p|Ap)+)x")
+    with pytest.raises(ValueError, match="repeats a repeat"):
+        check_pattern(r"(?:(?-i:[^a])p|Ap)+x")
+    assert check_pattern(r"(?-i:(?:ap|Ap)+)x") == r"(?-i:(?:ap|Ap)+)x"
+    assert _matcher_matches_code(sre_constants.NOT_LITERAL, ord("a"), ord("A"), ignorecase=False) is True
+    assert _matcher_matches_code(sre_constants.NOT_LITERAL, ord("a"), ord("A"), ignorecase=True) is False
+    assert _nested_repeat(sre_parse(r"(?i:(ab|Ab)+)$")) is True
+    assert _nested_repeat(sre_parse(r"(?:ab|Ab)+$")) is False
+
+
+def test_range_case_folding_is_symmetric_and_ignores_multichar_casefolds():
+    from argus_scout.approvals import check_pattern
+
+    with pytest.raises(ValueError, match="repeats a repeat"):
+        check_pattern(r"(?:[A-Z]p|ap)+x")
+    assert check_pattern(r"(?:[^A-Z]p|ap)+x") == r"(?:[^A-Z]p|ap)+x"
+    assert check_pattern(r"(?:[r-t]p|ßp)+x") == r"(?:[r-t]p|ßp)+x"
+    assert check_pattern(r"(?:[a-f]p|ﬁp)+x") == r"(?:[a-f]p|ﬁp)+x"
+
+
+def test_scoped_unicode_and_ascii_flags_are_not_clobbered_by_shared_state():
+    from argus_scout.approvals import check_pattern
+
+    with pytest.raises(ValueError, match="repeats a repeat"):
+        check_pattern(r"(?a)(?u:\wp|ép)+x")
+    assert check_pattern(r"(?u)(?a:\wp|ép)+x") == r"(?u)(?a:\wp|ép)+x"
+
+
 @pytest.mark.parametrize(
     "pattern",
     ["(?:İp|[a-c]q)*x", "(?:ßp|[a-c]q)*x", "(?:[ß-ü]p|[a-c]q)*x", "(?:[İ-ı]p|[a-c]q)*x"],

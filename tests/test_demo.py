@@ -665,3 +665,43 @@ def test_write_tariff_cleans_up_temp_file_on_error(simulator, tmp_path):
     # Ensure no leftover dotfiles in tmp_path
     dotfiles = list(tmp_path.glob(".tariff-*.yaml"))
     assert dotfiles == []
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("", False),
+        ("0", False),
+        ("false", False),
+        ("FALSE", False),
+        ("no", False),
+        ("1", True),
+        ("true", True),
+        ("TRUE", True),
+        ("yes", True),
+    ],
+)
+def test_demo_report_parses_no_llm_boolean(tmp_path, value, expected):
+    demo_dir = tmp_path / "demo"
+    cfg_dir = demo_dir / "config"
+    bin_dir = tmp_path / "bin"
+    cfg_dir.mkdir(parents=True)
+    bin_dir.mkdir(parents=True)
+    script = demo_dir / "demo.sh"
+    script.write_text((DEMO / "demo.sh").read_text())
+    (cfg_dir / ".env").write_text("ARGUS_SCOUT_API_TOKEN=test\n")
+    body_out = tmp_path / "body.json"
+    curl_stub = bin_dir / "curl"
+    curl_stub.write_text(
+        "#!/usr/bin/env python3\n"
+        "import pathlib, sys\n"
+        "args = sys.argv[1:]\n"
+        "if '--data' in args:\n"
+        f"    pathlib.Path({str(body_out)!r}).write_text(args[args.index('--data') + 1])\n"
+        'print(\'{"report": {"text": "ok", "meta": {"path": "llm"}}}\')\n'
+    )
+    curl_stub.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "NO_LLM": value}
+    result = subprocess.run(["bash", str(script), "report"], env=env, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert json.loads(body_out.read_text())["no_llm"] is expected

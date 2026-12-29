@@ -80,7 +80,8 @@ report() {
   note "asking scout for a report (the model if it can, the template if it can't) ..."
   local body # built by json.dumps: REPORT_KIND is the caller's text, and spliced in it could close the string
   body="$(python3 -c 'import json, sys
-print(json.dumps({"kind": sys.argv[1], "deliver": True, "no_llm": bool(sys.argv[2])}))' "$REPORT_KIND" "${NO_LLM:-}")"
+no_llm = sys.argv[2].strip().lower() in ("1", "true", "yes", "on")
+print(json.dumps({"kind": sys.argv[1], "deliver": True, "no_llm": no_llm}))' "$REPORT_KIND" "${NO_LLM:-}")"
   api POST /api/reports "$body" | python3 -c '
 import json, sys
 r = json.load(sys.stdin)

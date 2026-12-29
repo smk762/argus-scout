@@ -469,29 +469,83 @@ def _documented_verifier_snippet() -> str:
     return section[section.index("```python\n") + len("```python\n") :].split("```", 1)[0]
 
 
-def test_documented_verifier_loads_the_page_without_exec():
-    """The documented snippet is what a receiver runs: it must not call exec or eval, including aliases."""
-    tree = ast.parse(_documented_verifier_snippet())
+def _assert_no_exec_or_eval(source: str) -> None:
+    tree = ast.parse(source)
     banned = {"exec", "eval"}
     indirect = {"getattr", "__import__", "compile"}
     builtins_names = {"builtins", "__builtins__"}
+    forbidden = banned | indirect | builtins_names
+    aliases: set[str] = set()
+
+    def _is_forbidden_expr(expr: ast.AST) -> bool:
+        if isinstance(expr, ast.Name):
+            return expr.id in forbidden | aliases
+        if isinstance(expr, ast.Attribute):
+            return expr.attr in forbidden or _is_forbidden_expr(expr.value)
+        if isinstance(expr, ast.Subscript):
+            return _is_forbidden_expr(expr.value)
+        return False
+
     for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and node.id in banned | indirect | builtins_names:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".")[0]
+                if root in forbidden or alias.name in forbidden:
+                    raise AssertionError(f"documented verifier imports {alias.name}")
+                if alias.asname and (alias.asname in forbidden):
+                    aliases.add(alias.asname)
+        if isinstance(node, ast.ImportFrom):
+            module_root = (node.module or "").split(".")[0]
+            if module_root in builtins_names:
+                raise AssertionError(f"documented verifier imports from {node.module}")
+            for alias in node.names:
+                if alias.name in forbidden:
+                    raise AssertionError(f"documented verifier imports {alias.name}")
+                if alias.asname and alias.asname in forbidden:
+                    aliases.add(alias.asname)
+        if isinstance(node, ast.Assign) and _is_forbidden_expr(node.value):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    aliases.add(target.id)
+        if (
+            isinstance(node, ast.AnnAssign)
+            and node.value is not None
+            and _is_forbidden_expr(node.value)
+            and isinstance(node.target, ast.Name)
+        ):
+            aliases.add(node.target.id)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in forbidden | aliases:
             raise AssertionError(f"documented verifier uses {node.id}")
-        if isinstance(node, ast.Attribute) and node.attr in banned | indirect:
+        if isinstance(node, ast.Attribute) and node.attr in forbidden:
             raise AssertionError(f"documented verifier uses .{node.attr}")
-        if isinstance(node, ast.Call):
-            func = node.func
-            if isinstance(func, ast.Name) and func.id in banned | indirect:
-                raise AssertionError(f"documented verifier calls {func.id}")
-            if isinstance(func, ast.Attribute) and func.attr in banned | indirect:
-                raise AssertionError(f"documented verifier calls .{func.attr}")
-        if isinstance(node, ast.Subscript):
-            value = node.value
-            if isinstance(value, ast.Name) and value.id in builtins_names:
-                raise AssertionError("documented verifier indexes builtins")
-            if isinstance(value, ast.Attribute) and value.attr in builtins_names:
-                raise AssertionError("documented verifier indexes builtins")
+        if isinstance(node, ast.Call) and _is_forbidden_expr(node.func):
+            raise AssertionError("documented verifier calls forbidden builtin or alias")
+        if isinstance(node, ast.Subscript) and _is_forbidden_expr(node.value):
+            raise AssertionError("documented verifier indexes builtins or alias")
+
+
+def test_documented_verifier_loads_the_page_without_exec():
+    """The documented snippet is what a receiver runs: it must not call exec or eval, including aliases."""
+    _assert_no_exec_or_eval(_documented_verifier_snippet())
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "ns = obj.__builtins__\nns['exec']('1')",
+        "from builtins import exec as run\nrun('1')",
+        "import builtins as b\nb.eval('1')",
+        "obj.builtins['eval']('1')",
+    ],
+)
+def test_verifier_ast_gate_rejects_exec_eval_aliases(monkeypatch, snippet):
+    import sys
+
+    monkeypatch.setattr(sys.modules[__name__], "_documented_verifier_snippet", lambda: snippet)
+    with pytest.raises(AssertionError):
+        test_documented_verifier_loads_the_page_without_exec()
 
 
 async def test_the_documented_verifier_refuses_a_stale_altered_or_repeated_delivery():
