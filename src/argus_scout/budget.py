@@ -18,7 +18,6 @@ retry bug misbehaves.
 from __future__ import annotations
 
 import json
-import os
 import threading
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar, Token
@@ -27,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 import structlog
+from argus_cortex.fs import write_atomic
 
 if TYPE_CHECKING:
     from argus_scout.config import ScoutConfig
@@ -133,13 +133,8 @@ class DailyBudget:
             return
         try:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.state_path.with_suffix(self.state_path.suffix + ".tmp")
             payload = {"day": self._day.isoformat() if self._day else None, "counts": self._counts}
-            with tmp.open("w", encoding="utf-8") as fh:
-                fh.write(json.dumps(payload))
-                fh.flush()
-                os.fsync(fh.fileno())  # on disk before the rename, so a crash never leaves an empty or stale file
-            tmp.replace(self.state_path)
+            write_atomic(self.state_path, json.dumps(payload))
         except Exception as exc:  # noqa: BLE001 — counting goes on in memory; a restart would lose today's counts
             log.error("budget.save_failed", error=str(exc), path=str(self.state_path), counts=self._counts)
 

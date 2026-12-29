@@ -12,6 +12,9 @@ workflow's GitHub Release takes its notes from that section and fails without on
 
 ## [Unreleased]
 
+### Changed
+- `.env` lines may use `export` followed by a tab, matching argus-cortex's parser.
+
 ### Security
 
 - A `Host` header with userinfo, a path, whitespace or a bad port is refused. `evil.example@localhost` was read as

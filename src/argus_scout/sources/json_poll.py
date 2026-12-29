@@ -54,7 +54,6 @@ when it changes origin.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from collections import Counter
@@ -63,6 +62,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import structlog
+from argus_cortex import sha256_hex
 from argus_cortex.net import FetchFailed, Reply, UrlRefused, afetch
 
 from argus_scout.config import EVENT_FIELDS, JsonPollSource, resolve_secret
@@ -118,7 +118,7 @@ ID_TEXT_MAX = 120
 
 
 def _digest(value: Any) -> str:
-    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    return sha256_hex(json.dumps(value, sort_keys=True, default=str).encode())[:16]
 
 
 def _configured_id(cfg: JsonPollSource, item: Any) -> str:

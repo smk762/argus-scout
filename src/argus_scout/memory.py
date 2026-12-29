@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import structlog
+from argus_cortex.fs import write_atomic
 
 from argus_scout.engine import Rejection
 
@@ -166,14 +167,10 @@ class Memory:
         ]
         rendered = [f"- {render_rejection(r)}" for r in rejections]
         lines += rendered or ["- none"]
-        tmp = self.root / f".{SCOUT_FILE}.tmp"
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-        if tmp.is_symlink():
-            tmp.unlink()
-        fd = os.open(tmp, flags, 0o644)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(lines) + "\n")
-        os.replace(tmp, path)
+        leftover = self.root / f".{SCOUT_FILE}.tmp"
+        if leftover.is_symlink() or leftover.exists():
+            leftover.unlink()
+        write_atomic(path, "\n".join(lines) + "\n", mode=0o644)
         return path
 
 

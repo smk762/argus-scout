@@ -95,6 +95,7 @@ from argus_scout.signals import (
     SignalState,
     check_label_names,
     dedup_key,
+    finite_number,
     format_duration,
     parse_duration,
     render,
@@ -281,9 +282,7 @@ class TariffShiftRule(RuleBase):
     @field_validator("min_shiftable", "min_saving")
     @classmethod
     def _finite(cls, value: float) -> float:
-        if not math.isfinite(value):
-            raise ValueError("must be a finite number")
-        return value
+        return finite_number(value)
 
     @model_validator(mode="after")
     def _check(self) -> TariffShiftRule:
@@ -326,9 +325,7 @@ class TariffPlanRule(RuleBase):
     @field_validator("min_saving")
     @classmethod
     def _finite(cls, value: float) -> float:
-        if not math.isfinite(value):
-            raise ValueError("must be a finite number")
-        return value
+        return finite_number(value)
 
     @model_validator(mode="after")
     def _check(self) -> TariffPlanRule:

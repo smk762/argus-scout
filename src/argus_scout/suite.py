@@ -39,12 +39,13 @@ module), and never :mod:`argus_scout.signals`.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Literal
+
+from argus_cortex import sha256_hex
 
 from argus_scout.config import SuiteStatusSource
 from argus_scout.events import StatusEvent
@@ -343,7 +344,7 @@ async def read_suite(client: PrometheusClient, cfg: SuiteStatusSource, at: datet
 
 
 def _event_id(source: str, condition: str, *parts: str) -> str:
-    digest = hashlib.sha256("\x1f".join(parts).encode()).hexdigest()[:12]
+    digest = sha256_hex("\x1f".join(parts).encode())[:12]
     return f"{source}:{condition}:{digest}"
 
 

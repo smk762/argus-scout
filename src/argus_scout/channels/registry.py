@@ -39,6 +39,7 @@ from argus_scout.channels.snapcast import SnapcastChannel
 from argus_scout.channels.text import TextChannel
 from argus_scout.channels.webhook import WebhookChannel
 from argus_scout.config import PluginChannel, ScoutConfig
+from argus_scout.plugin_registry import format_validation_error, load_kind_registry
 from argus_scout.severity import Severity
 
 log = structlog.get_logger(__name__)
@@ -131,37 +132,16 @@ def _check_plugin(kind: str, obj: Any) -> Any:
 
 def load_registry(eps: Iterable[EntryPoint] | None = None) -> Registry:
     """The built-in kinds plus every plugin in the ``argus_scout.channels`` entry-point group."""
-    registry = Registry(kinds=dict(BUILTINS))
-    for ep in entry_points(group=ENTRY_POINT_GROUP) if eps is None else eps:
-        try:
-            obj = ep.load()
-        except Exception as exc:  # noqa: BLE001 — any import failure disables that plugin only
-            registry.errors[ep.name] = f"{ep.value} failed to load: {type(exc).__name__}: {exc}"
-            log.warning("channel.plugin.failed", kind=ep.name, error=registry.errors[ep.name])
-            continue
-        if ep.name in BUILTINS:
-            if obj is not BUILTINS[ep.name]:
-                registry.errors[ep.name] = f"{ep.value} ignored: {ep.name!r} is a built-in kind"
-                log.warning("channel.plugin.failed", kind=ep.name, error=registry.errors[ep.name])
-            continue
-        if ep.name in registry.kinds:
-            registry.errors[ep.name] = f"{ep.value} ignored: kind {ep.name!r} is already provided"
-            continue
-        try:
-            registry.kinds[ep.name] = _check_plugin(ep.name, obj)
-        except Exception as exc:  # noqa: BLE001
-            registry.errors[ep.name] = f"{ep.value}: {exc}"
-            log.warning("channel.plugin.failed", kind=ep.name, error=registry.errors[ep.name])
+    registry = Registry()
+    load_kind_registry(
+        registry,
+        builtins=BUILTINS,
+        group=ENTRY_POINT_GROUP,
+        eps=entry_points(group=ENTRY_POINT_GROUP) if eps is None else eps,
+        check=_check_plugin,
+        failed_event="channel.plugin.failed",
+    )
     return registry
-
-
-def _format(exc: ValidationError) -> str:
-    parts = []
-    for err in exc.errors():
-        loc = ".".join(str(p) for p in err["loc"])
-        msg = "unknown key" if err["type"] == "extra_forbidden" else err["msg"].removeprefix("Value error, ")
-        parts.append(f"{loc}: {msg}" if loc else msg)
-    return "; ".join(parts)
 
 
 def build_channels(config: ScoutConfig, registry: Registry | None = None) -> Channels:
@@ -186,7 +166,7 @@ def build_channels(config: ScoutConfig, registry: Registry | None = None) -> Cha
                 if getattr(cfg, "name", None) != entry.name:
                     raise TypeError(f"the plugin's config model must keep name {entry.name!r}")
             except ValidationError as exc:
-                built.errors[entry.name] = f"{entry.kind}: {_format(exc)}"
+                built.errors[entry.name] = f"{entry.kind}: {format_validation_error(exc)}"
                 continue
             except Exception as exc:  # noqa: BLE001 — a plugin's own validator may raise anything; it fails only itself
                 built.errors[entry.name] = f"{entry.kind}: {type(exc).__name__}: {exc}"

@@ -25,12 +25,12 @@ a monitored host, and outbound HTTP goes only to the channel's configured URL th
 
 from __future__ import annotations
 
-import hashlib
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
+from argus_cortex import sha256_hex
 from pydantic import BaseModel
 
 from argus_scout.events import StatusEvent
@@ -133,7 +133,7 @@ class Delivery:
     @classmethod
     def from_event(cls, event: StatusEvent) -> Delivery:
         """A delivery for one inbox status item (for a group, pass its latest event)."""
-        digest = hashlib.sha256(event.fingerprint.encode()).hexdigest()[:12]
+        digest = sha256_hex(event.fingerprint.encode())[:12]
         text = event.summary + (f"\n\n{event.body_md.strip()}" if event.body_md.strip() else "")
         return cls(
             type="event",
