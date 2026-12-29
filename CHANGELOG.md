@@ -16,6 +16,9 @@ workflow's GitHub Release takes its notes from that section and fails without on
 
 - A `Host` header with userinfo, a path, whitespace or a bad port is refused. `evil.example@localhost` was read as
   `localhost` and let through.
+- **Breaking** for plain-HTTP non-loopback webhooks with `token_env`: `webhook` channels now refuse `token_env` over
+  plain `http://` unless the target is loopback or listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS` (matching `mask` and `echo`),
+  and the `anthropic` backend drops `x-api-key` over plain `http://` to unlisted non-loopback hosts.
 
 ## [0.4.0] - 2026-12-27
 

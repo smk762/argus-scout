@@ -423,7 +423,8 @@ class WebhookChannel(ChannelSettings):
     """Where to POST. Only this scheme, host and port are contacted (a LAN receiver is fine); redirects are never
     followed."""
     token_env: EnvName | None = None
-    """Env var holding a bearer token to send. Unset: no Authorization header."""
+    """Env var holding a bearer token to send. Requires ``https``, ``http`` to loopback, or a host listed in
+    ``ARGUS_PLAIN_HTTP_KEY_HOSTS``. Unset: no Authorization header."""
     secret_env: EnvName | None = None
     """Env var holding an HMAC-SHA256 key; set, every POST carries an ``X-Scout-Signature`` header."""
     retries: int = Field(default=2, ge=0, le=5)
@@ -431,6 +432,16 @@ class WebhookChannel(ChannelSettings):
     the redelivery sweep won't retry it either."""
     backoff: float = Field(default=1.0, ge=0, le=60)
     """Seconds before the first retry; doubles each time, up to 60."""
+
+    @model_validator(mode="after")
+    def _token_needs_tls_or_loopback(self) -> WebhookChannel:
+        # A bearer token on plain http to a non-loopback host crosses the network in cleartext.
+        if self.token_env and (where := plaintext_credential_host(self.url)):
+            raise ValueError(
+                f"token_env requires https (or http to loopback); {where} is plain http: use https, or list the host in "
+                "ARGUS_PLAIN_HTTP_KEY_HOSTS"
+            )
+        return self
 
 
 class PluginChannel(BaseModel):

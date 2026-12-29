@@ -404,7 +404,7 @@ HOOK = WebhookChannelConfig.model_validate(
     {
         "kind": "webhook",
         "name": "chat",
-        "url": "http://hooks.lan:8080/scout",
+        "url": "https://hooks.lan:8080/scout",
         "token_env": "HOOK_TOKEN",
         "secret_env": "HOOK_SECRET",
         "retries": 2,
@@ -624,6 +624,48 @@ async def test_webhook_refuses_to_send_without_its_secrets_or_to_another_host():
     fetcher, seen = stub_fetcher(302)
     with pytest.raises(ChannelError, match="answered 302"):
         await WebhookChannel(HOOK, environ=ENV, fetcher=fetcher).deliver(Delivery.from_report(report()))
+
+
+async def test_webhook_token_needs_https_loopback_or_listed_host(monkeypatch):
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    with pytest.raises(ValueError, match="token_env requires https"):
+        WebhookChannelConfig(
+            kind="webhook",
+            name="chat",
+            url="http://hooks.lan:8080/scout",
+            token_env="HOOK_TOKEN",
+        )
+    WebhookChannelConfig(kind="webhook", name="chat", url="https://hooks.lan:8080/scout", token_env="HOOK_TOKEN")
+    WebhookChannelConfig(kind="webhook", name="chat", url="http://127.0.0.1:8080/scout", token_env="HOOK_TOKEN")
+    WebhookChannelConfig(kind="webhook", name="chat", url="http://hooks.lan:8080/scout")
+
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "hooks.lan:8080")
+    WebhookChannelConfig(kind="webhook", name="chat", url="http://hooks.lan:8080/scout", token_env="HOOK_TOKEN")
+
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    unvalidated = WebhookChannelConfig.model_construct(
+        kind="webhook",
+        name="chat",
+        url="http://hooks.lan:8080/scout",
+        token_env="HOOK_TOKEN",
+        secret_env=None,
+        retries=0,
+        backoff=0.0,
+        timeout=30.0,
+    )
+    fetcher, seen = stub_fetcher(200)
+    with pytest.raises(ChannelError, match="token_env requires https") as caught:
+        await post(unvalidated, Delivery.from_report(report()), environ=ENV, fetcher=fetcher)
+    assert caught.value.permanent
+    assert seen == []
+
+
+def test_docs_channels_documents_plain_http_token_policy():
+    page = (Path(__file__).resolve().parent.parent / "docs" / "channels.md").read_text()
+    webhook_section = page.split("## `webhook`", 1)[1].split("## ", 1)[0]
+    mask_section = page.split("## `mask`", 1)[1].split("## ", 1)[0]
+    assert "ARGUS_PLAIN_HTTP_KEY_HOSTS" in webhook_section
+    assert "ARGUS_PLAIN_HTTP_KEY_HOSTS" in mask_section
 
 
 # --- registry and config --------------------------------------------------------------------------------------
