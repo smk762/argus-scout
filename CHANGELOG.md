@@ -19,6 +19,11 @@ workflow's GitHub Release takes its notes from that section and fails without on
   `localhost.` and shorthand IPv4 (`127.1`) count as local, and scout no longer logs `server.host_refused`
   (smk762/argus-cortex#475). Requires argus-cortex 0.27.
 
+### Fixed
+
+- A directory at `.scout-recent-rejections.md.tmp` in the memory directory no longer stops scout from writing its
+  summary of recent rejections.
+
 ### Security
 
 - A `Host` header with userinfo, a path, whitespace or a bad port is refused. `evil.example@localhost` was read as
@@ -259,7 +264,9 @@ Shipped as a patch release during initial 0.1.x development on launch day; inclu
 
 ## [0.1.0] - 2026-11-21
 
-First release. Scout reads telemetry and reports; it never acts on what it recommends.
+First release. Scout reads telemetry and reports. It never carries out what it recommends or changes the systems it
+reports on. The only things it acts on are the delivery channels you configure: it writes text files, posts to webhooks,
+speaks through argus-mask faces, and plays on Snapcast speakers, whose volume and stream it may change to do so.
 
 ### Added
 - One config file, `scout.yaml`, with `argus-scout init` and `argus-scout check config` (#2), and a SQLite store that

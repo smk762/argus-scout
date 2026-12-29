@@ -85,6 +85,15 @@ def test_scout_file_symlinked_out_is_never_written_through(root, tmp_path):
     assert not (root / f".{SCOUT_FILE}.tmp").exists()
 
 
+def test_a_directory_at_the_old_temp_name_does_not_stop_writing(root):
+    leftover = root / f".{SCOUT_FILE}.tmp"
+    leftover.mkdir()
+    (leftover / "keep.txt").write_text("mine")
+    assert Memory(root).write_rejections([REJECTION]) == root / SCOUT_FILE
+    assert "Move backups to off-peak" in (root / SCOUT_FILE).read_text()
+    assert (leftover / "keep.txt").read_text() == "mine"  # not scout's to delete
+
+
 def test_creates_root_and_no_root_means_no_memory(tmp_path):
     assert Memory(tmp_path / "new").write_rejections([]) == tmp_path / "new" / SCOUT_FILE
     assert Memory(None).write_rejections([REJECTION]) is None
