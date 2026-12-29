@@ -142,8 +142,9 @@ def source_auth(server: ServerConfig) -> Callable[..., Awaitable[BoundSource]]:
     **Credentials first.** For a push source: its ``authorize``, with the server token as the fallback (no token
     configured: 503; missing or wrong: 401). For a name that isn't a push source (unknown, or a poller), a caller is
     told so (404, 405) only if it holds the server token; anyone else gets exactly what a push source falling back to
-    the server token would answer (401, or 503 with no server token configured), with the same detail. So an
-    unauthenticated caller can't enumerate the source inventory. A per-source token still pushes as that source only.
+    the server token would answer (401, or 503 with no server token configured), with the same detail. A
+    source with its own token answers by that token, so its name shows if only one of the two tokens is configured
+    (docs/sources.md, "Probing for names"). A per-source token still pushes as that source only.
     """
 
     def check(source: str, authorization: str | None, bound: BoundSource | None) -> BoundSource:
