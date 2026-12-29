@@ -4,10 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from argus_scout import config as cfg
+from argus_scout.channels import build_channels
 from argus_scout.channels.mask import MaskConfig
 from argus_scout.channels.snapcast import SnapcastConfig
 from argus_scout.configdoc import SECTIONS, _links, render, table
+from argus_scout.sources import build_sources
 
 DOC = Path(__file__).resolve().parent.parent / "docs" / "config.md"
 
@@ -25,6 +29,29 @@ def test_block_manual_description_matches_report_cap_behaviour():
     assert "reports written or delivered over HTTP never do" in text
     assert "such work goes through" not in text
     assert text in DOC.read_text()
+
+
+def test_the_page_says_which_bad_entries_stop_startup(tmp_path):
+    """The rule under "How the file is read", checked against what loading a bad entry of each kind does."""
+    stops = {
+        "sources": {"webhook", "json_poll", "suite_status"},
+        "channels": {"text", "webhook"},
+    }
+    isolated = {"sources": {"mqtt"}, "channels": {"snapcast", "mask", "bell"}}
+    build = {"sources": build_sources, "channels": build_channels}
+    path = tmp_path / "scout.yaml"
+    for section in ("sources", "channels"):
+        for kind in stops[section] | isolated[section]:
+            path.write_text(f"{section}:\n  - {{kind: {kind}, name: x, no_such_key: 1}}\n")
+            if kind in stops[section]:
+                with pytest.raises(cfg.ConfigError, match="no_such_key: unknown key"):
+                    cfg.load_config(path)
+            else:
+                assert "x" in build[section](cfg.load_config(path)).errors, kind
+    text = " ".join(render().split())
+    assert "kinds scout validates itself: `webhook`, `json_poll`, `suite_status` and `text`" in text
+    assert "An entry of any other kind (`snapcast`, `mask`," in text
+    assert "fails only itself" not in text
 
 
 def test_every_section_and_key_is_documented():

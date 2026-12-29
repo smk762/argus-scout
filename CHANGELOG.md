@@ -26,6 +26,8 @@ workflow's GitHub Release takes its notes from that section and fails without on
 - `json_poll` items that share a summary, payload and link keep their ids when only their severity, timestamps,
   `body_md`, speech or delivery flags change, so a severity change is an escalation rather than a new event. Those
   items get new ids once, on the first poll after the upgrade. Set `id:` to avoid shared ids altogether.
+- The config reference says which bad `sources` and `channels` entries stop scout from starting: those of a built-in
+  kind do, `snapcast`, `mask` and plugin ones don't. It said that no bad entry did.
 - `demo.sh` reads `deploy/quickstart/.env`, as compose does, and follows `SCOUT_PUBLISH`. With the port moved there, it
   sent scout's API token to whatever else was listening on 8400, and `up --voice` refused URLs that were set.
 

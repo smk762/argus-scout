@@ -7,7 +7,12 @@ test fails if it drifts, so edit the model's descriptions, not this file. For a 
 ## How the file is read
 
 - **Strict.** An unknown key, at any level, is an error, and so is a bad value. Scout refuses to start on an
-  invalid `scout.yaml` and `argus-scout check config` names each problem by its dotted path.
+  invalid `scout.yaml` and `argus-scout check config` names each problem by its dotted path. That covers `sources`
+  and `channels` entries of the kinds scout validates itself: `webhook`, `json_poll`, `suite_status` and `text`.
+- **One exception: plugin entries.** An entry of any other kind (`snapcast`, `mask`, an installed plugin's, or one
+  scout doesn't know) is validated by its plugin. A bad one is logged and left out, and scout starts without it, so
+  run `check config` after an edit: it fails and names the entry. A missing `kind` or `name`, or a name used twice,
+  still stops scout.
 - **Forgiving below it.** The policy files under `files` are reloaded while scout runs, and a bad edit to one
   falls back to defaults (or skips the bad rule) and is logged, so a typo can't stop status updates.
 - **Paths** that are relative resolve against the directory `scout.yaml` is in, so a config directory can be
@@ -92,7 +97,7 @@ memory:
 
 The keys every source has. A source plugin's `config_model` subclasses this (see `argus_scout.sources`), narrowing `kind` to its own name and adding its own keys.
 
-A list. Every entry has these keys; each kind adds its own below. A bad entry fails only itself (and `argus-scout check config`): the other sources still load. Guide: [sources.md](sources.md).
+A list. Every entry has these keys; each kind adds its own below. A bad entry of a built-in kind stops scout from starting; one of a plugin's kind (or an unknown kind) is left out and the other sources still load. `argus-scout check config` reports both. Guide: [sources.md](sources.md).
 
 | Key | Type | Default | Constraints | Description |
 |---|---|---|---|---|
@@ -187,7 +192,7 @@ The severity of each suite condition's status event. The heartbeat policy decide
 
 The keys every channel has. A channel plugin's `config_model` subclasses this (see `argus_scout.channels`), narrowing `kind` to its own name and adding its own keys.
 
-A list. Every entry has these keys; each kind adds its own below. A bad entry fails only itself: the other channels still load. Guide: [channels.md](channels.md).
+A list. Every entry has these keys; each kind adds its own below. A bad `text` or `webhook` entry stops scout from starting; one of any other kind is left out and the other channels still load. `argus-scout check config` reports both. Guide: [channels.md](channels.md).
 
 | Key | Type | Default | Constraints | Description |
 |---|---|---|---|---|
@@ -305,7 +310,7 @@ channels:
 `sources` and `channels` entries of any other `kind` belong to an installed plugin (entry-point groups
 `argus_scout.sources` and `argus_scout.channels`). Here only `kind` and `name` are checked and every other key is
 kept; the plugin's own `config_model` then validates the whole entry, with paths resolved against the config's
-directory like the built-in kinds. An unknown kind, or an entry its plugin rejects, fails only that entry and is
+directory like the built-in kinds. An unknown kind, or an entry its plugin rejects, disables only that entry and is
 reported by `argus-scout check config`. `snapcast` and `mask` are built-in plugin kinds of this sort, validated by
 the models above. Writing one: [sources.md](sources.md#writing-a-source-plugin) and
 [channels.md](channels.md#writing-a-channel-plugin).
