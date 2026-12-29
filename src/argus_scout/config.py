@@ -822,7 +822,7 @@ class ServerConfig(_Section):
     any other cross-origin write is refused."""
     trusted_hosts: Annotated[list[str], NullAsEmptyList] = Field(default_factory=list)
     """Host names (no scheme or port) scout may be reached by, as in ``http://scout.lan:8400``. Every request whose
-    ``Host`` is not an IP address, ``localhost`` or listed here is refused with a 400, so a DNS-rebinding page can't
+    ``Host`` is not an IP address, ``localhost`` or listed here is refused with a 403, so a DNS-rebinding page can't
     read the API. A name listed here is also trusted as a same-host ``Origin`` for writes. ``/health`` and
     ``/metrics`` answer any ``Host``."""
     token_env: EnvName | None = "ARGUS_SCOUT_API_TOKEN"

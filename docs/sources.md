@@ -89,9 +89,9 @@ on (`server.read_only: false`); see [api.md](api.md#auth-model) for the whole mo
 | Status | Why |
 |---|---|
 | 200 | Accepted; the body lists each event's outcome. |
-| 400 | The `Host` isn't an IP, `localhost` or a `server.trusted_hosts` name, or a plugin source couldn't parse the body. |
+| 400 | A plugin source couldn't parse the body. |
 | 401 | Missing or wrong token. Also the answer for an unknown or polled source unless the caller holds the server token, so source names can't be probed. |
-| 403 | `server.read_only` is on, or a browser sent it from another origin not in `server.allowed_origins`. |
+| 403 | The `Host` is missing or isn't an IP, `localhost` or a `server.trusted_hosts` name, `server.read_only` is on, or a browser sent it from another origin not in `server.allowed_origins`. |
 | 404 | No source by that name (with the server token). |
 | 405 | The source is a poller; it takes no pushes (with the server token). |
 | 413 | Body over 256 KiB. |

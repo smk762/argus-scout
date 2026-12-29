@@ -29,5 +29,6 @@ of mind is a new ADR that supersedes it, and only the old one's `status` and `su
 | [0015](0015-gpu-leases-only-around-scouts-own-model-call.md) | Scout leases the GPU only around its own model call, from the host-wide coordinator | accepted | 2026-11-21 |
 | [0016](0016-flapping-signals-clear-after-answered-silence-and-cool-down.md) | A flapping signal raises one proposal per cooldown, not one per crossing | accepted | 2026-11-29 |
 | [0017](0017-check-after-deploy-without-acting.md) | After a person records a deploy, scout checks whether the signal cleared, and changes nothing | proposed | 2026-11-29 |
+| [0018](0018-use-argus-cortexs-host-guard.md) | Use argus-cortex's Host guard instead of scout's copy | proposed | 2026-12-29 |
 
 `0000-template.md` is the template, not a decision.

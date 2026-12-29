@@ -188,7 +188,7 @@ binds `0.0.0.0` inside the container, so publish its port on loopback (`-p 127.0
 ### Host names: `trusted_hosts` and `allowed_origins`
 
 Every request, read or write, must name scout in its `Host` header by an IP address, `localhost`, or a name in
-`server.trusted_hosts`; anything else is a 400 before any route runs. This is what stops **DNS rebinding**: a page on
+`server.trusted_hosts`; anything else, or no `Host` at all, is a 403 (`untrusted Host`) before any route runs. This is what stops **DNS rebinding**: a page on
 `evil.example` can re-point its own name at `127.0.0.1` and then read `http://evil.example:8400/wall` as if it were
 same-origin, but its requests still say `Host: evil.example`. Only `/health` and `/metrics` answer any `Host`: they
 hold no event or report content, and are reached by service names (the quickstart's Prometheus scrapes
@@ -212,9 +212,9 @@ characters.
 
 | Status | Meaning |
 |---|---|
-| 400 | `Host` isn't an IP, `localhost` or a `trusted_hosts` name; body isn't JSON, or the source can't parse it; a malformed `Content-Length` |
+| 400 | Body isn't JSON, or the source can't parse it; a malformed `Content-Length` |
 | 401 | Missing or wrong bearer token |
-| 403 | `server.read_only`, or an untrusted browser origin |
+| 403 | `Host` is missing or isn't an IP, `localhost` or a `trusted_hosts` name (`untrusted Host`); `server.read_only`; or an untrusted browser origin |
 | 404 | No such source (told only to the server token), event, recommendation, report or standing rule |
 | 405 | A push to a polled source (told only to the server token) |
 | 409 | The event is already acked; the recommendation isn't `proposed`, or changed since you viewed it (reload and decide again); a delete names a file rule (edit the approvals file); a report of that kind is being written; no channels to deliver to |

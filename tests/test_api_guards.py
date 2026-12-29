@@ -20,7 +20,6 @@ from argus_scout.server.guards import (
     ACTION_MAX_BYTES,
     EVENTS_MAX_BYTES,
     HOST_OPEN_PATHS,
-    HOST_REFUSAL,
     READ_ONLY_REFUSAL,
     SAFE_METHODS,
     install_guards,
@@ -171,11 +170,12 @@ def test_untrusted_origin_is_refused(store, tmp_path):
 
 def test_same_host_dns_name_origin_is_refused(store, tmp_path):
     """A DNS-rebound page sends its own name as Origin and Host: only IP literals, localhost and trusted_hosts pass.
-    The HostGuard refuses it (400) before the origin guard; with the name trusted, another origin is still a 403."""
+    The HostGuard refuses it (403) before the origin guard; with the name trusted, another origin is still a 403."""
     rebound = {**AUTH, "Origin": "http://scout.example:8400"}
     with scout_client(make_app(store, tmp_path), base_url="http://scout.example:8400") as client:
         response = client.post("/api/recommendations/r1/approve", headers=rebound, json={})
-        assert response.status_code == 400
+        assert response.status_code == 403
+        assert response.json()["detail"] == "untrusted Host"
     app = make_app(store, tmp_path, trusted_hosts=["scout.example"])
     with scout_client(app, base_url="http://scout.example:8400") as client:
         other = {**AUTH, "Origin": "http://evil.example:8400"}
@@ -220,7 +220,7 @@ def test_bad_content_length_is_400(store, tmp_path):
 
 @pytest.mark.parametrize("read_only", [True, False])
 def test_the_host_guard_covers_every_route(store, tmp_path, read_only):
-    """Every route the walk finds, every method, read or write: a DNS-rebinding Host is a 400 before anything else
+    """Every route the walk finds, every method, read or write: a DNS-rebinding Host is a 403 before anything else
     (read-only, the origin guard, auth). Only HOST_OPEN_PATHS answer it."""
     app = make_app(store, tmp_path, read_only=read_only)
     requests = [
@@ -235,8 +235,8 @@ def test_the_host_guard_covers_every_route(store, tmp_path, read_only):
             if path in HOST_OPEN_PATHS:
                 assert response.status_code == 200, path
             else:
-                assert response.status_code == 400, f"{method} {path}"
-                assert response.json()["detail"] == HOST_REFUSAL
+                assert response.status_code == 403, f"{method} {path}"
+                assert response.json()["detail"] == "untrusted Host"
 
 
 def test_auth_runs_before_the_body_is_read(store, tmp_path):
