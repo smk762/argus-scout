@@ -433,10 +433,11 @@ def stub_fetcher(*statuses):
     return fetcher, seen
 
 
-def documented_verifier(*, window: int = 300, result: str = "ok"):
+def documented_verifier(*, window: int = 300, result: str = "ok and not repeat"):
     """The receiver-side check docs/channels.md gives, as a function: the page's own code, not a copy of it.
 
-    ``window`` edits the page's one ``window = 300`` line, as a reader would; ``result`` is the variable returned.
+    ``window`` edits the page's one ``window = 300`` line, as a reader would; ``result`` is the expression
+    returned. ``working`` and ``handle`` are the receiver's own set and handler.
     """
     page = (Path(__file__).resolve().parent.parent / "docs" / "channels.md").read_text()
     section = page[page.index("To verify a signature") :]
@@ -444,9 +445,9 @@ def documented_verifier(*, window: int = 300, result: str = "ok"):
     assert code.count("\nwindow = 300 ") == 1
     code = code.replace("\nwindow = 300 ", f"\nwindow = {window} ")
     wrapped = (
-        "def check(request, body, seen):\n"
+        "def check(request, body, seen, working, handle):\n"
         + textwrap.indent(code.rstrip() + "\n", "    ")
-        + f"    return bool({result})\n"
+        + f"    return {result}\n"
     )
     tmp = tempfile.TemporaryDirectory()
     path = Path(tmp.name) / "documented_verifier.py"
@@ -456,16 +457,23 @@ def documented_verifier(*, window: int = 300, result: str = "ok"):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
-    def verify(request: httpx.Request, *, body: bytes | None = None, seen: dict[str, float] | None = None) -> bool:
+    def verify(
+        request: httpx.Request,
+        *,
+        body: bytes | None = None,
+        seen: dict[str, float] | None = None,
+        working: set[str] | None = None,
+        handle=lambda payload: None,
+    ):
         previous = os.environ.get("ARGUS_SCOUT_CHAT_SECRET")
         os.environ["ARGUS_SCOUT_CHAT_SECRET"] = "shh"
         try:
-            return bool(
-                module.check(
-                    request,
-                    request.content if body is None else body,
-                    {} if seen is None else seen,
-                )
+            return module.check(
+                request,
+                request.content if body is None else body,
+                {} if seen is None else seen,
+                set() if working is None else working,
+                handle,
             )
         finally:
             if previous is None:
@@ -486,9 +494,9 @@ def _documented_verifier_snippet() -> str:
 def _assert_no_exec_or_eval(source: str) -> None:
     tree = ast.parse(source)
     allowed_imports = {"hashlib", "hmac", "json", "os", "time"}
-    allowed_bare_calls = {"int", "abs", "isinstance"}
+    allowed_bare_calls = {"int", "abs", "isinstance", "handle"}
     allowed_module_calls = {("hmac", "new"), ("hmac", "compare_digest"), ("time", "time"), ("json", "loads")}
-    allowed_method_calls = {"encode", "get", "hexdigest"}
+    allowed_method_calls = {"encode", "get", "hexdigest", "add", "discard", "pop"}
     forbidden_names = {
         "exec",
         "eval",
@@ -647,6 +655,36 @@ async def test_documented_verifier_tells_a_repeat_from_a_forgery():
     assert is_repeat(fresh, seen={}) is False
     assert is_repeat(fresh, seen=taken) is True
     assert is_repeat(altered(fresh, X_Scout_Signature="sha256=deadbeef"), seen=taken) is False
+
+
+async def test_documented_receiver_answers_what_scout_needs():
+    """A 4xx is permanent, so only a bad request gets one; a repeat is 503 until its first copy is handled."""
+    fetcher, sent = stub_fetcher(200)
+    message = Delivery.from_report(report())
+    await post(HOOK, message, environ=ENV, fetcher=fetcher, now=datetime.now(UTC))
+    [fresh] = sent
+    answer = documented_verifier(result="status")
+    seen: dict[str, float] = {}
+    working: set[str] = set()
+    handled: list[str] = []
+
+    def failing(payload):
+        assert working == {message.key}
+        raise RuntimeError("disk full")
+
+    def handling(payload):
+        handled.append(payload["delivery_id"])
+        # Scout's retry arrives while the first copy is still being handled.
+        assert answer(fresh, seen=seen, working=working, handle=failing) == 503
+
+    forged = altered(fresh, X_Scout_Signature="sha256=deadbeef")
+    assert answer(forged, seen=seen, working=working, handle=handling) == 401
+    assert answer(fresh, seen=seen, working=working, handle=failing) == 500
+    assert seen == {} and working == set()  # so the retry is handled
+    assert answer(fresh, seen=seen, working=working, handle=handling) == 200
+    assert working == set()
+    assert answer(fresh, seen=seen, working=working, handle=handling) == 200
+    assert handled == [message.key]
 
 
 async def test_a_forced_resend_carries_the_same_delivery_id():

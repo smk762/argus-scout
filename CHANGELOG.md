@@ -41,9 +41,10 @@ workflow's GitHub Release takes its notes from that section and fails without on
   plain `http://` unless the target is loopback or listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS` (matching `mask` and `echo`),
   and the `anthropic` backend drops `x-api-key` over plain `http://` to unlisted non-loopback hosts.
 - The webhook receiver example in `docs/channels.md` refuses a non-ASCII signature instead of raising, and records
-  the ids it accepts, without which a captured request could be replayed for five minutes. It also says how to
-  answer a repeat, since scout takes a 4xx other than 408 or 429 as a permanent refusal. If you copied it, copy it
-  again, and make `seen` a dict if yours is a set.
+  the ids it accepts, without which a captured request could be replayed for five minutes. It also gives the
+  status to answer, since scout takes a 4xx other than 408 or 429 as a permanent refusal: a repeat is a 200, or a 503
+  while its first copy is still being handled, and a failed message is forgotten so that scout's retry is handled. If
+  you copied it, copy it again, make `seen` a dict if yours is a set, and add `working` and `handle`.
 
 ## [0.4.0] - 2026-12-27
 
