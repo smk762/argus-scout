@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -311,6 +312,22 @@ def test_scoped_unicode_and_ascii_flags_are_not_clobbered_by_shared_state():
     with pytest.raises(ValueError, match="repeats a repeat"):
         check_pattern(r"(?a)(?u:\wp|ép)+x")
     assert check_pattern(r"(?u)(?a:\wp|ép)+x") == r"(?u)(?a:\wp|ép)+x"
+
+
+def test_flag_kwargs_defaults_str_flags_to_unicode_mode():
+    from re._parser import parse as sre_parse
+
+    from argus_scout.approvals import _flag_kwargs, _nested_repeat
+
+    assert _flag_kwargs(0) == {"unicode_mode": True, "ignorecase": False, "dotall": False}
+    assert _flag_kwargs(re.IGNORECASE) == {"unicode_mode": True, "ignorecase": True, "dotall": False}
+    assert _flag_kwargs(re.UNICODE) == {"unicode_mode": True, "ignorecase": False, "dotall": False}
+    assert _flag_kwargs(re.ASCII) == {"unicode_mode": False, "ignorecase": False, "dotall": False}
+    assert _flag_kwargs(re.UNICODE | re.ASCII) == {"unicode_mode": False, "ignorecase": False, "dotall": False}
+    assert _flag_kwargs(re.LOCALE) == {"unicode_mode": False, "ignorecase": False, "dotall": False}
+    assert _flag_kwargs(True) == {"unicode_mode": True, "ignorecase": False, "dotall": False}
+    assert _flag_kwargs(False) == {"unicode_mode": False, "ignorecase": False, "dotall": False}
+    assert _nested_repeat(sre_parse(r"(?:\wp|ép)+x"), flags=0) is True
 
 
 @pytest.mark.parametrize(

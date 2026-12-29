@@ -335,7 +335,7 @@ def _flag_kwargs(raw_flags: int | bool) -> dict[str, bool]:
     if isinstance(raw_flags, bool):
         return {"unicode_mode": raw_flags, "ignorecase": False, "dotall": False}
     return {
-        "unicode_mode": bool(raw_flags & re.UNICODE) and not bool(raw_flags & re.ASCII),
+        "unicode_mode": not bool(raw_flags & (re.ASCII | re.LOCALE)),
         "ignorecase": bool(raw_flags & re.IGNORECASE),
         "dotall": bool(raw_flags & re.DOTALL),
     }
