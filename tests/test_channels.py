@@ -8,6 +8,7 @@ import hmac
 import importlib.util
 import json
 import os
+import re
 import sys
 import tempfile
 import textwrap
@@ -686,12 +687,34 @@ async def test_webhook_token_needs_https_loopback_or_listed_host(monkeypatch):
     assert seen == []
 
 
+def _markdown_h2_section(page: str, heading: str) -> str:
+    match = re.search(rf"^## {re.escape(heading)}\s*$", page, re.M)
+    assert match is not None, f"missing section: ## {heading}"
+    rest = page[match.end() :]
+    next_h2 = re.search(r"^## ", rest, re.M)
+    return rest[: next_h2.start()] if next_h2 is not None else rest
+
+
 def test_docs_channels_documents_plain_http_token_policy():
     page = (Path(__file__).resolve().parent.parent / "docs" / "channels.md").read_text()
-    webhook_section = page.split("## `webhook`", 1)[1].split("## ", 1)[0]
-    mask_section = page.split("## `mask`", 1)[1].split("## ", 1)[0]
+    webhook_section = _markdown_h2_section(page, "`webhook`")
+    mask_section = _markdown_h2_section(page, "`mask`")
     assert "ARGUS_PLAIN_HTTP_KEY_HOSTS" in webhook_section
     assert "ARGUS_PLAIN_HTTP_KEY_HOSTS" in mask_section
+
+
+def test_docs_channels_plain_http_token_policy_survives_h3_subheading(monkeypatch):
+    doc = (
+        "## `webhook`\n"
+        "### Transport\n"
+        "Set ARGUS_PLAIN_HTTP_KEY_HOSTS for plain HTTP.\n"
+        "## `mask`\n"
+        "### Auth\n"
+        "Set ARGUS_PLAIN_HTTP_KEY_HOSTS for plain HTTP.\n"
+        "## Other\n"
+    )
+    monkeypatch.setattr(Path, "read_text", lambda self, *args, **kwargs: doc)
+    test_docs_channels_documents_plain_http_token_policy()
 
 
 # --- registry and config --------------------------------------------------------------------------------------
