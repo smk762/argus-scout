@@ -34,36 +34,30 @@ on the read API. ``/health`` and ``/metrics`` are always open (they hold no even
 
 **DNS rebinding.** Under an open read API, a page on ``evil.example`` that re-resolves its name to ``127.0.0.1``
 could read ``/wall`` and ``/api/*`` as same-origin. Such a request always carries the attacker's name in ``Host``,
-so :class:`HostGuard` (outermost, every request and websocket) refuses with a ``400`` any ``Host`` that isn't an IP
-literal, ``localhost`` or a ``server.trusted_hosts`` name: the same-host rule argus-cortex's ``cross_site_refuse``
-applies to an ``Origin``, mirrored locally in :func:`host_name` / :func:`rebind_proof` (cortex keeps its own private,
-so scout doesn't import them; a parity test checks the two agree). The same ``trusted_hosts`` go to ``cross_site_refuse``, so a page
-served from a trusted name can write to its own server. Only :data:`HOST_OPEN_PATHS` answer any ``Host``: they hold
-no event or report content and are reached by service names (a Prometheus scrape of ``scout:8400``).
+so argus-cortex's ``HostGuard`` (outermost, every request and websocket) refuses with a ``403`` a missing ``Host``
+and any that isn't an IP literal, ``localhost`` or a ``server.trusted_hosts`` name. The same ``trusted_hosts`` go to
+``cross_site_refuse``, so a page served from a trusted name can write to its own server. Only
+:data:`HOST_OPEN_PATHS` answer any ``Host``: they hold no event or report content and are reached by service names (a
+Prometheus scrape of ``scout:8400``).
 """
 
 from __future__ import annotations
 
-import ipaddress
 import json
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
 
 import structlog
 from argus_cortex.auth import bearer, check_bearer
 from argus_cortex.limits import BadInput, TooLarge, read_body
-from argus_cortex.server import UNSAFE_METHODS, WriteGuard, constant_refuse, cross_site_refuse
+from argus_cortex.server import UNSAFE_METHODS, HostGuard, WriteGuard, constant_refuse, cross_site_refuse
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
-from starlette.datastructures import Headers
 from starlette.requests import HTTPConnection
-from starlette.responses import JSONResponse
 from starlette.routing import BaseRoute
-from starlette.types import ASGIApp, Receive, Scope, Send
 
 from argus_scout.config import ServerConfig, resolve_secret
 from argus_scout.declared import secret_setting
@@ -92,79 +86,9 @@ def _mark(dep: Any, kind: str) -> Any:
     return dep
 
 
-def host_name(hostport: str) -> str | None:
-    """The host of a ``Host`` value (``h``, ``h:80``, ``[::1]:80``), lower-cased; None if it doesn't parse.
-
-    A value with userinfo, a path, a query, a fragment, whitespace or a bad port isn't a ``Host``, so it is None too:
-    ``urlsplit`` would read ``evil.example@localhost`` as ``localhost``.
-
-    Mirrors argus-cortex's private ``server._host_name`` (``tests/test_api_hardening.py`` checks they agree)."""
-    if any(c in "@/?#\\" or c.isspace() for c in hostport):
-        return None
-    try:
-        parts = urlsplit("//" + hostport)
-        _ = parts.port  # raises on a port that isn't a number up to 65535
-    except ValueError:
-        return None
-    return parts.hostname
-
-
-def rebind_proof(host: str) -> bool:
-    """Whether ``host`` (from :func:`host_name`) can't be a DNS-rebound name: ``localhost`` or an IP literal.
-
-    A rebinding page is loaded from the attacker's own name, so its ``Host`` carries that name; an IP literal or
-    ``localhost`` is only sent by a page loaded from that address. Mirrors argus-cortex's private
-    ``server._rebind_proof`` (which takes the whole ``Host`` value), the rule ``cross_site_refuse`` applies to a
-    same-host ``Origin``."""
-    if host == "localhost":
-        return True
-    try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return True
-
-
 HOST_OPEN_PATHS = frozenset({"/health", "/metrics"})
-"""Paths :class:`HostGuard` answers for any ``Host``: liveness and the scrape target, which hold no event or report
+"""Paths ``HostGuard`` answers for any ``Host``: liveness and the scrape target, which hold no event or report
 content and are reached by service names (Prometheus scrapes ``scout:8400`` in the quickstart)."""
-HOST_REFUSAL = (
-    "Host header is not an IP address, localhost or a server.trusted_hosts name: "
-    "add the name scout is reached by to server.trusted_hosts"
-)
-
-
-class HostGuard:
-    """Pure-ASGI gate refusing (400) any request whose ``Host`` could be a DNS-rebound name.
-
-    Passes an IP literal, ``localhost`` and the ``trusted_hosts`` names (:func:`rebind_proof`, the rule argus-cortex's
-    ``cross_site_refuse`` applies to a same-host ``Origin``), and a request with no ``Host`` at all (no browser sends
-    one). Reads and writes alike: CORS keeps another origin from *reading* a reply, but a rebound page **is** the same
-    origin. A refused websocket is closed before it is accepted. The refusal never echoes the Host back.
-    """
-
-    def __init__(self, app: ASGIApp, trusted_hosts: Iterable[str] = (), open_paths: Iterable[str] = HOST_OPEN_PATHS):
-        self.app = app
-        self.trusted = frozenset(h.strip().lower() for h in trusted_hosts if h.strip())
-        self.open_paths = frozenset(open_paths)
-
-    def allows(self, host: str | None) -> bool:
-        if host is None:
-            return True
-        name = host_name(host)
-        return name is not None and (name in self.trusted or rebind_proof(name))
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] in ("http", "websocket") and scope.get("path") not in self.open_paths:
-            host = Headers(scope=scope).get("host")
-            if not self.allows(host):
-                log.warning("server.host_refused", host=(host or "")[:100], path=scope.get("path"))
-                if scope["type"] == "websocket":
-                    await send({"type": "websocket.close", "code": 1008})
-                else:
-                    await JSONResponse({"detail": HOST_REFUSAL}, status_code=400)(scope, receive, send)
-                return
-        await self.app(scope, receive, send)
 
 
 def install_guards(app: FastAPI, server: ServerConfig) -> None:
@@ -174,7 +98,7 @@ def install_guards(app: FastAPI, server: ServerConfig) -> None:
         # Added after the origin guard, so outside it: read-only refuses before the origin check looks.
         app.add_middleware(WriteGuard, refuse=constant_refuse(READ_ONLY_REFUSAL))
     # Added last, so outermost: a rebinding Host is refused before anything else, reads included.
-    app.add_middleware(HostGuard, trusted_hosts=server.trusted_hosts)
+    app.add_middleware(HostGuard, trusted_hosts=server.trusted_hosts, open_paths=HOST_OPEN_PATHS)
 
 
 def _closed(why: str) -> Dependency:
@@ -344,7 +268,7 @@ def unguarded_routes(app: FastAPI, *, read_only: bool | None = None) -> list[str
     A route can change state if it takes any method other than GET/HEAD/OPTIONS, or is a websocket or a
     mount (which this walk can't see into, and WriteGuard doesn't gate). Each such route must be an
     ``APIRoute`` whose methods WriteGuard gates, carrying a dependency marked with :data:`AUTH_MARK`; and the
-    app must have the cross-origin guard (plus the read-only guard when ``read_only``), and :class:`HostGuard` as its
+    app must have the cross-origin guard (plus the read-only guard when ``read_only``), and ``HostGuard`` as its
     outermost middleware, which covers every route, reads included. Empty: all guarded.
     """
     problems: list[str] = []
@@ -385,10 +309,6 @@ __all__ = [
     "AUTH_MARK",
     "EVENTS_MAX_BYTES",
     "HOST_OPEN_PATHS",
-    "HOST_REFUSAL",
-    "HostGuard",
-    "host_name",
-    "rebind_proof",
     "READ_ONLY_REFUSAL",
     "SAFE_METHODS",
     "RouteView",

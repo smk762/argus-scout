@@ -66,7 +66,7 @@ def test_health_answers_without_a_token_any_host_and_under_read_auth(store, tmp_
         assert client.get("/health").status_code == 200
         assert client.get("/health?checks=0").json()["status"] == "ok"
         assert client.post("/health").status_code == 405
-        assert client.get("/wall").status_code == 400  # the same Host is refused everywhere else
+        assert client.get("/wall").status_code == 403  # the same Host is refused everywhere else
 
 
 def test_metrics_carry_the_build_info_gauge(store, tmp_path):

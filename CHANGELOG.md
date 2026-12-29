@@ -14,6 +14,10 @@ workflow's GitHub Release takes its notes from that section and fails without on
 
 ### Changed
 - `.env` lines may use `export` followed by a tab, matching argus-cortex's parser.
+- **Breaking:** a request whose `Host` scout doesn't trust is a 403 `untrusted Host`, not a 400, and a request with no
+  `Host` is refused too. `/health` and `/metrics` still answer any `Host`. Scout now uses argus-cortex's `HostGuard`, so
+  `localhost.` and shorthand IPv4 (`127.1`) count as local, and scout no longer logs `server.host_refused`
+  (smk762/argus-cortex#475). Requires argus-cortex 0.27.
 
 ### Security
 

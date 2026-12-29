@@ -78,7 +78,7 @@ def test_a_rebinding_host_is_refused_on_every_route(store, tmp_path, read_auth):
             if path in HOST_OPEN_PATHS:
                 continue
             response = client.request(method, path, headers=AUTH, json={"by": "me", "revision": 0})
-            assert response.status_code == 400, f"{method} {path} answered a rebinding Host"
+            assert response.status_code == 403, f"{method} {path} answered a rebinding Host"
             assert "Host" in response.json()["detail"]
             assert "evil.example" not in response.text  # nothing echoed back into the attacker's page
 
@@ -89,7 +89,7 @@ def test_health_and_metrics_answer_any_host(store, tmp_path):
     with client_for(make_app(store, tmp_path), "http://scout:8400") as client:
         assert client.get("/health").status_code == 200
         assert client.get("/metrics").status_code == 200
-        assert client.get("/wall").status_code == 400
+        assert client.get("/wall").status_code == 403
 
 
 @pytest.mark.parametrize(
@@ -112,7 +112,7 @@ def test_a_configured_trusted_host_passes_reads_and_same_origin_writes(store, tm
         )
         assert response.status_code == 200, response.text
     with client_for(app, "http://other.lan:8400") as client:
-        assert client.get("/wall").status_code == 400
+        assert client.get("/wall").status_code == 403
 
 
 def test_trusted_hosts_config_is_validated(tmp_path):
@@ -461,54 +461,73 @@ HOST_TABLE = [
 ]
 
 
-# Where cortex 0.23 reads a Host differently from 0.22: it strips a trailing DNS dot and counts inet_aton
-# shorthand as an address. scout refuses these as names, which is the stricter answer.
-CORTEX_VERSIONS_DIFFER = {"localhost.", "EVIL.Example.", "0x7f.1", "2130706433"}
-
-# Not a Host at all. scout refuses each one; cortex does from the release with argus-cortex#439, and before it read a
-# host out of them.
-MALFORMED = {
-    "",
-    ":8400",
-    "[::1",
-    "a b",
-    "host:notaport",
-    "user@127.0.0.1",
-    "127.0.0.1/x",
-    "evil.example@localhost",
-    "localhost:99999",
-    "localhost?x",
-    "localhost#x",
-    "localhost\\x",
+# The only entries of HOST_TABLE that name an address or localhost. Every other one is a name nobody trusted, or not a
+# Host at all.
+HOSTS_THAT_PASS = {
+    "127.0.0.1",
+    "127.0.0.1:8400",
+    "10.0.0.5",
+    "0.0.0.0:80",
+    "localhost",
+    "localhost:8400",
+    "LOCALHOST",
+    "LocalHost:1",
+    "localhost.",
+    "[::1]",
+    "[::1]:8400",
+    "[fe80::1%25eth0]:80",
+    "[2001:db8::1]:443",
+    "0x7f.1",
+    "2130706433",
 }
 
 
-def test_malformed_host_set_includes_all_malformed_entries():
-    assert {"", ":8400", "[::1"} <= MALFORMED
-    assert set(HOST_TABLE) >= MALFORMED
+async def host_status(app, host: str | None, kind: str = "http", path: str = "/wall") -> int:
+    """The status (or websocket close code) the app gives a request carrying exactly this ``Host``."""
+    sent: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b""} if kind == "http" else {"type": "websocket.connect"}
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+
+    scope: dict[str, Any] = {
+        "type": kind,
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "scheme": "http" if kind == "http" else "ws",
+        "query_string": b"",
+        "headers": [] if host is None else [(b"host", host.encode())],
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 8400),
+    }
+    if kind == "http":
+        scope |= {"method": "GET", "http_version": "1.1"}
+    else:
+        scope["subprotocols"] = []
+    await app(scope, receive, send)
+    return sent[0]["status"] if kind == "http" else sent[0]["code"]
 
 
-def test_host_rule_matches_argus_cortex():
-    """HostGuard's Host test is local (cortex's helpers are private); drift from cortex's same-host rule shows here."""
-    import argus_cortex.server as cortex
+@pytest.mark.parametrize("host", HOST_TABLE)
+async def test_which_hosts_pass(store, tmp_path, host):
+    app = make_app(store, tmp_path)
+    async with app.router.lifespan_context(app):
+        assert await host_status(app, host) == (200 if host in HOSTS_THAT_PASS else 403)
 
-    from argus_scout.server.guards import host_name, rebind_proof
 
-    theirs_name = getattr(cortex, "_host_name", None)
-    theirs_proof = getattr(cortex, "_rebind_proof", None)
-    if theirs_name is None or theirs_proof is None:
-        pytest.skip("argus_cortex.server no longer has _host_name/_rebind_proof: compare with its public helper")
-    for host in HOST_TABLE:
-        ours, theirs = host_name(host), theirs_name(host)
-        if host in MALFORMED:
-            assert ours is None, host
-            continue
-        if host in CORTEX_VERSIONS_DIFFER:
-            assert ours.rstrip(".") == theirs.rstrip("."), host
-            assert not rebind_proof(ours) or theirs_proof(host), host  # never looser than cortex
-            continue
-        assert ours == theirs, host
-        if ours is not None:
-            assert rebind_proof(ours) == theirs_proof(host), host  # cortex 0.21+ parses the Host value itself
-    assert rebind_proof("127.0.0.1") and rebind_proof("::1") and rebind_proof("localhost")
-    assert not rebind_proof("evil.example") and not rebind_proof("localhost.")
+async def test_a_missing_host_is_refused_except_on_the_open_paths(store, tmp_path):
+    app = make_app(store, tmp_path)
+    async with app.router.lifespan_context(app):
+        assert await host_status(app, None) == 403
+        for path in HOST_OPEN_PATHS:
+            assert await host_status(app, None, path=path) == 200, path
+
+
+async def test_a_websocket_from_a_rebinding_host_is_closed(store, tmp_path):
+    """Scout serves no websocket yet; one added later is covered, on an open path too."""
+    app = make_app(store, tmp_path)
+    for path in ("/wall", *HOST_OPEN_PATHS):
+        assert await host_status(app, "evil.example", kind="websocket", path=path) == 1008, path
