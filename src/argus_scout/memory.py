@@ -167,8 +167,10 @@ class Memory:
         ]
         rendered = [f"- {render_rejection(r)}" for r in rejections]
         lines += rendered or ["- none"]
+        # Older versions wrote through this fixed name; write_atomic picks its own, so anything else there (a
+        # directory) isn't scout's and isn't in the way.
         leftover = self.root / f".{SCOUT_FILE}.tmp"
-        if leftover.is_symlink() or leftover.exists():
+        if leftover.is_symlink() or leftover.is_file():
             leftover.unlink()
         write_atomic(path, "\n".join(lines) + "\n", mode=0o644)
         return path

@@ -19,6 +19,11 @@ workflow's GitHub Release takes its notes from that section and fails without on
   `localhost.` and shorthand IPv4 (`127.1`) count as local, and scout no longer logs `server.host_refused`
   (smk762/argus-cortex#475). Requires argus-cortex 0.27.
 
+### Fixed
+
+- A directory at `.scout-recent-rejections.md.tmp` in the memory directory no longer stops scout from writing its
+  summary of recent rejections.
+
 ### Security
 
 - A `Host` header with userinfo, a path, whitespace or a bad port is refused. `evil.example@localhost` was read as
