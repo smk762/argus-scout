@@ -519,6 +519,7 @@ def check_pattern(pattern: str) -> str:
 # that is killed at this budget. A search that overruns does not match: the shape check above is not a complete
 # ReDoS proof, and this is the limit on runtime cost that keeps one pattern from stalling the analysis cycle.
 MATCH_BUDGET_S = 0.5
+STARTUP_BUDGET_S = 5.0
 _REPLY_MAX = 1_000_000
 
 # Framed JSON, not a shell: the pattern and the text are data. ``re`` itself has no step limit to hand it.
@@ -535,6 +536,8 @@ def read_exact(stream, n):
     return bytes(buf)
 
 stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
+stdout.write(b"\\x01")
+stdout.flush()
 while True:
     header = read_exact(stdin, 4)
     if not header:
@@ -552,6 +555,14 @@ while True:
     stdout.write(len(out).to_bytes(4, "big") + out)
     stdout.flush()
 """
+
+
+class _WorkerTimeout(Exception):
+    """A ready worker exceeded :data:`MATCH_BUDGET_S`."""
+
+
+class _WorkerDied(Exception):
+    """The worker crashed, closed its pipe, or failed to become ready."""
 
 
 class _PatternWorker:
@@ -592,45 +603,62 @@ class _PatternWorker:
         if self._proc is not None and self._proc.poll() is None:
             return self._proc
         self.close()
-        self._proc = subprocess.Popen(
+        proc = subprocess.Popen(
             [sys.executable, "-u", "-c", _WORKER_SCRIPT],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             bufsize=0,
         )
+        self._proc = proc
         self._pid = os.getpid()
-        return self._proc
+        if proc.stdout is None:
+            self.close()
+            raise _WorkerDied("pattern search worker has no stdout")
+        try:
+            ready = self._read_exact(proc.stdout, 1, time.monotonic() + STARTUP_BUDGET_S)
+        except (_WorkerTimeout, _WorkerDied) as exc:
+            self.close()
+            raise _WorkerDied("worker failed to start") from exc
+        if ready != b"\x01":
+            self.close()
+            raise _WorkerDied("worker sent unexpected ready byte")
+        return proc
 
-    def _read_exact(self, stream: object, n: int, deadline: float) -> bytes | None:
+    def _read_exact(self, stream: object, n: int, deadline: float) -> bytes:
         buf = bytearray()
         while len(buf) < n:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return None
+                raise _WorkerTimeout
             ready, _, _ = select.select([stream], [], [], remaining)  # type: ignore[arg-type]
             if not ready:
-                return None
-            chunk = stream.read(n - len(buf))  # type: ignore[attr-defined]
+                raise _WorkerTimeout
+            try:
+                chunk = stream.read(n - len(buf))  # type: ignore[attr-defined]
+            except OSError as exc:
+                raise _WorkerDied from exc
             if not chunk:
-                return None
+                raise _WorkerDied
             buf += chunk
         return bytes(buf)
 
-    def _write_all(self, stream: object, data: bytes, deadline: float) -> bool:
+    def _write_all(self, stream: object, data: bytes, deadline: float) -> None:
         view = memoryview(data)
         while view:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return False
+                raise _WorkerTimeout
             _, ready, _ = select.select([], [stream], [], remaining)  # type: ignore[arg-type]
             if not ready:
-                return False
-            written = stream.write(view[:4096])  # type: ignore[attr-defined]
+                raise _WorkerTimeout
+            try:
+                written = stream.write(view[:4096])  # type: ignore[attr-defined]
+            except OSError as exc:
+                raise _WorkerDied from exc
             if not written:
-                return False
+                raise _WorkerDied
             view = view[written:]
-        return True
 
     def _overrun(self, pattern: str, flags: int) -> bool:
         self._poisoned.add((pattern, flags))
@@ -642,40 +670,47 @@ class _PatternWorker:
         flags = int(flags)
         if (pattern, flags) in self._poisoned:
             return False
-        proc = self._start()
-        if proc.stdin is None or proc.stdout is None:
-            raise RuntimeError("pattern search worker has no pipes")
         blob = json.dumps((pattern, text, flags), separators=(",", ":")).encode()
-        deadline = time.monotonic() + MATCH_BUDGET_S
-        if not self._write_all(proc.stdin, len(blob).to_bytes(4, "big") + blob, deadline):
-            return self._overrun(pattern, flags)
-        try:
-            proc.stdin.flush()
-        except OSError:
-            return self._overrun(pattern, flags)
-        header = self._read_exact(proc.stdout, 4, deadline)
-        if header is None:
-            return self._overrun(pattern, flags)
-        size = int.from_bytes(header, "big")
-        if size > _REPLY_MAX:
-            return self._overrun(pattern, flags)
-        payload = self._read_exact(proc.stdout, size, deadline)
-        if payload is None:
-            return self._overrun(pattern, flags)
-        try:
-            reply = json.loads(payload)
-        except json.JSONDecodeError:
-            return self._overrun(pattern, flags)
-        if not isinstance(reply, list) or not reply:
-            return self._overrun(pattern, flags)
-        if reply[0]:
-            return bool(reply[1])
-        kind, message = reply[1], reply[2]
-        if kind == "error":
-            raise re.error(message)
-        if kind == "OverflowError":
-            raise OverflowError(message)
-        raise RecursionError(message)
+        frame = len(blob).to_bytes(4, "big") + blob
+        for attempt in range(2):
+            try:
+                proc = self._start()
+                if proc.stdin is None or proc.stdout is None:
+                    raise RuntimeError("pattern search worker has no pipes")
+                deadline = time.monotonic() + MATCH_BUDGET_S
+                self._write_all(proc.stdin, frame, deadline)
+                try:
+                    proc.stdin.flush()
+                except OSError as exc:
+                    raise _WorkerDied from exc
+                header = self._read_exact(proc.stdout, 4, deadline)
+                size = int.from_bytes(header, "big")
+                if size > _REPLY_MAX:
+                    raise _WorkerDied("reply exceeded maximum size")
+                payload = self._read_exact(proc.stdout, size, deadline)
+                try:
+                    reply = json.loads(payload)
+                except json.JSONDecodeError as exc:
+                    raise _WorkerDied("invalid JSON reply") from exc
+                if not isinstance(reply, list) or not reply:
+                    raise _WorkerDied("empty reply")
+            except _WorkerTimeout:
+                return self._overrun(pattern, flags)
+            except _WorkerDied:
+                self.close()
+                log.warning("standing_approval.worker_died", attempt=attempt + 1)
+                if attempt == 0:
+                    continue
+                return False
+            if reply[0]:
+                return bool(reply[1])
+            kind, message = reply[1], reply[2]
+            if kind == "error":
+                raise re.error(message)
+            if kind == "OverflowError":
+                raise OverflowError(message)
+            raise RecursionError(message)
+        return False
 
 
 _worker = _PatternWorker()

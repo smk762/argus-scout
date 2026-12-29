@@ -395,6 +395,69 @@ def test_a_pattern_the_shape_check_allows_cannot_stall_matching(standing):
     assert proposal.status == Status.PROPOSED
 
 
+def test_worker_crash_or_eof_retries_without_poisoning_pattern():
+    import os
+
+    from argus_scout.approvals import _PatternWorker
+
+    worker = _PatternWorker()
+    try:
+        assert worker.search("ok", "ok", 0) is True
+        # Simulate an unexpected worker exit (BrokenPipe/EOF) while _proc is still recorded.
+        assert worker._proc is not None
+        worker._proc.kill()
+        worker._proc.wait(timeout=2)
+        assert worker.search("hello", "hello", 0) is True
+        assert ("hello", 0) not in worker._poisoned
+
+        # Simulate EOF on stdout from a still-running worker object using a closed pipe fd.
+        assert worker._proc is not None
+        r_fd, w_fd = os.pipe()
+        os.close(w_fd)
+        real_stdout = worker._proc.stdout
+        eof_stream = os.fdopen(r_fd, "rb", buffering=0)
+        worker._proc.stdout = eof_stream
+        try:
+            assert worker.search("world", "world", 0) is True
+            assert ("world", 0) not in worker._poisoned
+        finally:
+            eof_stream.close()
+            if real_stdout is not None:
+                real_stdout.close()
+    finally:
+        worker.close()
+
+
+def test_worker_cold_start_does_not_count_against_match_budget(monkeypatch):
+    from argus_scout import approvals as approvals_mod
+
+    monkeypatch.setattr(approvals_mod, "MATCH_BUDGET_S", 0.15)
+    monkeypatch.setattr(approvals_mod, "STARTUP_BUDGET_S", 5.0)
+    monkeypatch.setattr(
+        approvals_mod, "_WORKER_SCRIPT", "import time; time.sleep(0.25)\n" + approvals_mod._WORKER_SCRIPT
+    )
+    worker = approvals_mod._PatternWorker()
+    try:
+        assert worker.search("hello", "hello", 0) is True
+        assert ("hello", 0) not in worker._poisoned
+    finally:
+        worker.close()
+
+
+def test_worker_real_timeout_still_poisons_pattern():
+    from argus_scout.approvals import _PatternWorker
+
+    worker = _PatternWorker()
+    try:
+        assert worker.search("warm", "warm", 0) is True
+        n = 28
+        slow = "a?" * n + "a" * n
+        assert worker.search(slow, "a" * n, 0) is False
+        assert (slow, 0) in worker._poisoned
+    finally:
+        worker.close()
+
+
 STORED = {"rule_id": "api-1", "scope": "analyzer", "analyzer": "power", "origin": "api"}
 
 
