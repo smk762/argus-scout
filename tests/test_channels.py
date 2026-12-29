@@ -12,6 +12,7 @@ import re
 import sys
 import tempfile
 import textwrap
+import time
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import EntryPoint
 from pathlib import Path
@@ -448,7 +449,7 @@ def documented_verifier():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
-    def verify(request: httpx.Request, *, body: bytes | None = None, seen: tuple[str, ...] = ()) -> bool:
+    def verify(request: httpx.Request, *, body: bytes | None = None, seen: dict[str, float] | None = None) -> bool:
         previous = os.environ.get("ARGUS_SCOUT_CHAT_SECRET")
         os.environ["ARGUS_SCOUT_CHAT_SECRET"] = "shh"
         try:
@@ -456,7 +457,7 @@ def documented_verifier():
                 module.check(
                     request,
                     request.content if body is None else body,
-                    set(seen),
+                    {} if seen is None else seen,
                 )
             )
         finally:
@@ -565,7 +566,7 @@ async def test_the_documented_verifier_refuses_a_stale_altered_or_repeated_deliv
     assert not verify(stale), "a correctly signed delivery from ten minutes ago is a replay"
     assert not verify(fresh, body=fresh.content.replace(b"chat", b"chit"))
     fresh.headers["X-Scout-Delivery"] = "another-id"  # unsigned, so a replay can change it: the body's id decides
-    assert not verify(fresh, seen=(message.key,))
+    assert not verify(fresh, seen={message.key: time.time() + 300})
     assert json.loads(fresh.content)["delivery_id"] == message.key
 
 
@@ -610,6 +611,22 @@ async def test_documented_verifier_rejects_bad_signature():
     bad_sig = altered(fresh, X_Scout_Signature="sha256=deadbeef")
     assert bad_sig.headers.get_list("X-Scout-Signature") == ["sha256=deadbeef"]
     assert documented_verifier()(bad_sig) is False
+
+
+async def test_documented_verifier_records_what_it_accepts_until_the_window_closes():
+    fetcher, sent = stub_fetcher(200)
+    message = Delivery.from_event(event())
+    await post(HOOK, message, environ=ENV, fetcher=fetcher, now=datetime.now(UTC))
+    [fresh] = sent
+    verify = documented_verifier()
+    expired, live = time.time() - 1, time.time() + 60
+    seen = {"expired": expired, "live": live}
+    assert not verify(altered(fresh, X_Scout_Signature="sha256=deadbeef"), seen=seen)
+    assert seen == {"expired": expired, "live": live}  # a refused request records nothing
+    assert verify(fresh, seen=seen)
+    assert not verify(fresh, seen=seen), "the same request again is a replay"
+    # Kept for as long as its timestamp would still pass, then dropped.
+    assert seen == {"live": live, message.key: int(fresh.headers["X-Scout-Timestamp"]) + 300}
 
 
 async def test_documented_verifier_refuses_a_non_ascii_signature():

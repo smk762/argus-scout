@@ -228,7 +228,9 @@ valid as it is. Two checks close that:
 - **Reject an old timestamp.** Five minutes suits the defaults. Scout signs a delivery when it sends it and its
   retries reuse that timestamp, so allow more if you raise `retries`, `backoff` or `timeout`.
 - **Drop repeats by the body's `delivery_id`**, not by `X-Scout-Delivery`. The body is signed and the header is
-  not: someone replaying a request can change the header, but not the id in the body.
+  not: someone replaying a request can change the header, but not the id in the body. You must record each id you
+  accept, and keep it at least until its timestamp is too old to pass. In the example, `seen` is a dict that outlives
+  the request. If several workers take deliveries, keep the ids somewhere they all share, such as a database.
 
 ```python
 import hashlib, hmac, json, os, time
@@ -240,7 +242,8 @@ try:
     ts = int(timestamp)
 except ValueError:
     ts = None
-ok = hmac.compare_digest(expected.encode(), signature.encode()) and ts is not None and abs(time.time() - ts) <= 300
+now = time.time()
+ok = hmac.compare_digest(expected.encode(), signature.encode()) and ts is not None and abs(now - ts) <= 300
 if ok:
     try:
         payload = json.loads(body)
@@ -249,8 +252,12 @@ if ok:
     ok = (
         isinstance(payload, dict)
         and isinstance(payload.get("delivery_id"), str)
-        and payload["delivery_id"] not in seen  # the ids you already took, kept at least as long as the window
+        and payload["delivery_id"] not in seen  # an id you already took
     )
+if ok:
+    for old in [key for key in seen if seen[key] < now]:
+        del seen[old]
+    seen[payload["delivery_id"]] = ts + 300  # required: without it, a captured request can be replayed
 ```
 
 ### Payload (`argus-scout.delivery`, schema version 1)
