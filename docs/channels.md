@@ -240,7 +240,7 @@ try:
     ts = int(timestamp)
 except ValueError:
     ts = None
-ok = hmac.compare_digest(expected, signature) and ts is not None and abs(time.time() - ts) <= 300
+ok = hmac.compare_digest(expected.encode(), signature.encode()) and ts is not None and abs(time.time() - ts) <= 300
 if ok:
     try:
         payload = json.loads(body)

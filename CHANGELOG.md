@@ -26,6 +26,8 @@ workflow's GitHub Release takes its notes from that section and fails without on
 - **Breaking** for plain-HTTP non-loopback webhooks with `token_env`: `webhook` channels now refuse `token_env` over
   plain `http://` unless the target is loopback or listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS` (matching `mask` and `echo`),
   and the `anthropic` backend drops `x-api-key` over plain `http://` to unlisted non-loopback hosts.
+- The webhook receiver example in `docs/channels.md` refuses a non-ASCII signature instead of raising. If you copied
+  it, copy it again.
 
 ## [0.4.0] - 2026-12-27
 

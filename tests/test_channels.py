@@ -612,6 +612,17 @@ async def test_documented_verifier_rejects_bad_signature():
     assert documented_verifier()(bad_sig) is False
 
 
+async def test_documented_verifier_refuses_a_non_ascii_signature():
+    """``compare_digest`` raises on non-ASCII text, so comparing strings would crash the receiver on a bad header."""
+    fetcher, sent = stub_fetcher(200)
+    await post(HOOK, Delivery.from_event(event()), environ=ENV, fetcher=fetcher, now=datetime.now(UTC))
+    [fresh] = sent
+    bad_sig = altered(fresh)
+    bad_sig.headers = httpx.Headers({**bad_sig.headers, "x-scout-signature": "sha256=\u00e9"}, encoding="utf-8")
+    assert bad_sig.headers["X-Scout-Signature"] == "sha256=\u00e9"
+    assert documented_verifier()(bad_sig) is False
+
+
 async def test_webhook_payload_and_signature():
     fetcher, seen = stub_fetcher(200)
     message = Delivery.from_event(event(link="https://ui.example/x"))
