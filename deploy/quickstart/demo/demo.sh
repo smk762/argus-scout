@@ -149,7 +149,12 @@ cmd_run() {
   wait_for 240 "a critical gpu-hot proposal" recs gpu-hot proposed critical
   report
   note "A person approves it, at the revision they read (a newer one would be refused with a 409):"
-  read -r id revision _ < <(recs gpu-hot proposed critical | head -1)
+  local id="" revision=""
+  read -r id revision _ < <(recs gpu-hot proposed critical | head -1) || true
+  if [[ -z "$id" || ! "$revision" =~ ^[0-9]+$ ]]; then
+    echo "error: expected a critical gpu-hot proposal with a numeric revision before approving (got id='${id}' revision='${revision}')" >&2
+    return 1
+  fi
   api POST "/api/recommendations/$id/approve" \
     "{\"by\": \"demo-operator\", \"reason\": \"checked the fans\", \"revision\": $revision}" >/dev/null
   recs gpu-hot approved critical | sed 's/^[^ ]* [^ ]* /   /'
