@@ -41,18 +41,5 @@
   "unbounded-read",
   "urllib-scheme-allowlist"
  ],
- "entries": [
-  {
-   "rule": "credential-plain-http",
-   "path": "src/argus_scout/channels/webhook.py",
-   "text": "headers[\"Authorization\"] = f\"Bearer {token.get_secret_value()}\"",
-   "count": 1
-  },
-  {
-   "rule": "credential-plain-http",
-   "path": "src/argus_scout/llm.py",
-   "text": "**({\"x-api-key\": api_key} if api_key else {}),",
-   "count": 1
-  }
- ]
+ "entries": []
 }

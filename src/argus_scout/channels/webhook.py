@@ -34,7 +34,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import structlog
-from argus_cortex.net import Reply, UrlRefused, afetch
+from argus_cortex.net import Reply, UrlRefused, afetch, plaintext_credential_host
 
 import argus_scout
 from argus_scout.channels.base import ChannelError, Delivery, DeliveryResult
@@ -118,10 +118,16 @@ async def post(
         "X-Scout-Timestamp": timestamp,
     }
     if cfg.token_env:
+        if where := plaintext_credential_host(cfg.url):
+            raise ChannelError(
+                f"webhook {cfg.name}: token_env requires https (or http to loopback); {where} is plain http: "
+                "use https, or list the host in ARGUS_PLAIN_HTTP_KEY_HOSTS",
+                permanent=True,
+            )
         token = resolve_secret(cfg.token_env, environ)
         if token is None:
             raise ChannelError(f"webhook {cfg.name}: {cfg.token_env} is not set, so nothing was sent")
-        headers["Authorization"] = f"Bearer {token.get_secret_value()}"
+        headers["Authorization"] = f"Bearer {token.get_secret_value()}"  # nosemgrep: credential-plain-http
     if cfg.secret_env:
         secret = resolve_secret(cfg.secret_env, environ)
         if secret is None:

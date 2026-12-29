@@ -226,7 +226,7 @@ POST each message as JSON to `url` (only that host is allowed).
 |---|---|---|---|---|
 | `kind` | `webhook` | required |  | Selects this kind. |
 | `url` | URL | required |  | Where to POST. Only this scheme, host and port are contacted (a LAN receiver is fine); redirects are never followed. |
-| `token_env` | env var name or null | `null` |  | Env var holding a bearer token to send. Unset: no Authorization header. |
+| `token_env` | env var name or null | `null` |  | Env var holding a bearer token to send. Requires `https`, `http` to loopback, or a host listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS`. Unset: no Authorization header. |
 | `secret_env` | env var name or null | `null` |  | Env var holding an HMAC-SHA256 key; set, every POST carries an `X-Scout-Signature` header. |
 | `retries` | integer | `2` | >= 0, <= 5 | Retries after a failed attempt (connection error, 408, 429 or 5xx). Any other 4xx is final and permanent: the redelivery sweep won't retry it either. |
 | `backoff` | number | `1.0` | >= 0, <= 60 | Seconds before the first retry; doubles each time, up to 60. |

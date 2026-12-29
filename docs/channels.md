@@ -198,7 +198,7 @@ redirect is never followed.
 | Key | Default | Meaning |
 |---|---|---|
 | `url` | required | `http(s)://` URL |
-| `token_env` | unset | Env var holding a token, sent as `Authorization: Bearer <token>` |
+| `token_env` | unset | Env var holding a token, sent as `Authorization: Bearer <token>`. Requires `https`, `http` to loopback, or a host listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS` (otherwise `check config` fails). A plain-HTTP LAN receiver without `token_env` is fine. |
 | `secret_env` | unset | Env var holding an HMAC-SHA256 key, used for `X-Scout-Signature` |
 | `retries` | `2` | Retries after a connection error, a 408, a 429 or a 5xx. Redirects are final. Any other 4xx is final and **permanent**: the redelivery sweep won't retry it either. |
 | `backoff` | `1.0` | Seconds before the first retry. It doubles each time, up to 60. |
@@ -373,7 +373,7 @@ watching it. It uses mask's published agent contracts: HTTP `POST /push` by defa
 | `wait_ready` | `0` | Seconds to wait for a ready screen. `0` skips at once. |
 | `poll_interval` | `1` | Seconds between readiness checks while waiting |
 | `seed` | `0` | The idle layer's seed |
-| `token_env` | unset | Env var holding a bearer token, for a reverse proxy in front of mask. If it is set in the config but missing from the environment, nothing is sent and the delivery is recorded as a failure, as for a [webhook](#webhook): scout never pushes without the token you configured. |
+| `token_env` | unset | Env var holding a bearer token, for a reverse proxy in front of mask. Requires `https`, `http` to loopback, or a host listed in `ARGUS_PLAIN_HTTP_KEY_HOSTS` (otherwise `check config` fails). If it is set in the config but missing from the environment, nothing is sent and the delivery is recorded as a failure, as for a [webhook](#webhook): scout never pushes without the token you configured. |
 | `timeout` | `120` | Seconds the whole delivery may take. Mask answers a push when the speech ends. |
 | `transport` | `http` | `http` (`POST /push`) or `websocket` (the source socket; `url` stays `http(s)://` and the socket is `ws://` for `http`, `wss://` for `https`). See below. |
 | `cloned_voice_consented` | `false` | websocket only: your attestation that a cloned voice's owner consented. Mask displays that claim. Unset, cloned speech is skipped. See below. |
