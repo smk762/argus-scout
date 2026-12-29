@@ -232,9 +232,12 @@ valid as it is. Two checks close that:
   accept, and keep it at least until its timestamp is too old to pass. In the example, `seen` is a dict that outlives
   the request. If several workers take deliveries, keep the ids somewhere they all share, such as a database.
 
-Answer a `repeat` with a 2xx and don't handle it again. Scout itself sends a message again when your answer was a 5xx
-or never arrived, and it takes a 4xx as a permanent refusal. If handling a message fails, remove its id from `seen`
-before you answer 5xx, or the retry looks like a repeat and the message is lost.
+Don't handle a `repeat` again. Scout itself sends a message again when your answer was a 408, a 429 or a 5xx, or never
+arrived in time; any other 4xx is a permanent refusal. So:
+
+- Answer a repeat with a 2xx once the first copy has been handled. While the first is still being handled, answer 503:
+  a 2xx would stop scout's retries, and the message is lost if handling then fails.
+- If handling a message fails, remove its id from `seen` before you answer 5xx, or the retry looks like a repeat.
 
 ```python
 import hashlib, hmac, json, os, time
