@@ -53,6 +53,9 @@ names its worst item), and it counts as `quiet_exempt` when any item in it is.
   report again (a retry, the CLI, a restart) skips the channels that already have it. `--force` sends again anyway;
   when a forced send succeeds, the store records it with `INSERT OR IGNORE`, keeping the existing `ok` row so the
   one-successful-row invariant still holds (a failed forced send still appends a failure row).
+  A forced copy carries the **same `delivery_id`** as the first, so a webhook receiver that drops repeats answers 2xx
+  and does nothing with it for as long as it remembers that id. Scout then reports the send as delivered. To have the
+  receiver handle a report again, make it forget the id first.
 - **Concurrently and in isolation.** Every channel runs at the same time under its own timeout. A channel that
   fails, hangs or raises is logged, counted (`scout_deliveries{channel,result}` on `/metrics`) and
   recorded as a failure. The other channels are unaffected, and the redelivery sweep (below) tries the failed

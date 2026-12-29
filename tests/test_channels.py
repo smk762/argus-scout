@@ -649,6 +649,17 @@ async def test_documented_verifier_tells_a_repeat_from_a_forgery():
     assert is_repeat(altered(fresh, X_Scout_Signature="sha256=deadbeef"), seen=taken) is False
 
 
+async def test_a_forced_resend_carries_the_same_delivery_id():
+    channel = Recorder()
+    dispatcher = Dispatcher([bound(channel, "chat")], gates=OpenGates())
+    for force in (False, True):
+        await dispatcher.deliver(Delivery.from_report(report()), force=force)
+    first, forced = channel.got
+    assert first.key == forced.key
+    page = " ".join((Path(__file__).resolve().parent.parent / "docs" / "channels.md").read_text().split())
+    assert "A forced copy carries the **same `delivery_id`** as the first" in page
+
+
 async def test_documented_verifier_keeps_ids_for_a_widened_window():
     fetcher, sent = stub_fetcher(200)
     message = Delivery.from_event(event())

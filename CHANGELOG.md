@@ -28,6 +28,8 @@ workflow's GitHub Release takes its notes from that section and fails without on
   items get new ids once, on the first poll after the upgrade. Set `id:` to avoid shared ids altogether.
 - The config reference says which bad `sources` and `channels` entries stop scout from starting: those of a built-in
   kind do, `snapcast`, `mask` and plugin ones don't. It said that no bad entry did.
+- `docs/channels.md` says that `deliver --force` sends the same `delivery_id`, so a receiver that drops repeats
+  ignores it.
 - `demo.sh` reads `deploy/quickstart/.env`, as compose does, and follows `SCOUT_PUBLISH`. With the port moved there, it
   sent scout's API token to whatever else was listening on 8400, and `up --voice` refused URLs that were set.
 
