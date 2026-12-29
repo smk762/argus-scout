@@ -43,7 +43,9 @@ Then open:
 
 If a port is taken, move it: `SCOUT_PUBLISH`, `PROMETHEUS_PUBLISH`
 (for example `SCOUT_PUBLISH=127.0.0.1:18400`), or `GRAFANA_PORT` (for example `GRAFANA_PORT=13000`; Grafana stays on
-`127.0.0.1` because it runs with anonymous Viewer), and point the script at scout with `SCOUT_URL`.
+`127.0.0.1` because it runs with anonymous Viewer). Export them, or set them in `deploy/quickstart/.env`, which compose
+and `demo.sh` both read (an exported variable wins); the two voice URLs can go there too. The script finds scout from
+`SCOUT_PUBLISH`; set `SCOUT_URL` if it must reach scout some other way.
 The simulator stays on `127.0.0.1:9101` (its `/scenario/` control has no auth).
 
 `./demo/demo.sh reset` returns to the normal scenario. `./demo/demo.sh down` stops the stack, deletes its
