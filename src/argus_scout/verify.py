@@ -28,8 +28,8 @@ import structlog
 from argus_cortex import utc_now
 
 from argus_scout.recommendations import CARRIED_OUT, Recommendation
-from argus_scout.severity import Severity, rank
-from argus_scout.signals import Evaluation, RuleBase, SignalHit, format_duration, peak_words
+from argus_scout.severity import Severity
+from argus_scout.signals import Evaluation, RuleBase, SignalHit, format_duration, peak_words, worst_hits
 from argus_scout.store.base import Store, Verification
 
 log = structlog.get_logger()
@@ -61,15 +61,6 @@ def window_for(rule: RuleBase, severity: Severity) -> timedelta:
     return max(window, getattr(rule, "for_", None) or timedelta(0))
 
 
-def _worst(hits: Iterable[SignalHit]) -> dict[str, SignalHit]:
-    by_key: dict[str, SignalHit] = {}
-    for hit in hits:
-        prev = by_key.get(hit.key)
-        if prev is None or rank(hit.severity) > rank(prev.severity):
-            by_key[hit.key] = hit
-    return by_key
-
-
 class Verifier:
     """Watches deployed recommendations, one analysis cycle at a time. See the module docstring."""
 
@@ -81,7 +72,7 @@ class Verifier:
         """Advance every open watch by this cycle's evaluation; returns the verdicts decided now."""
         now = self.clock()
         by_name = {rule.name: rule for rule in rules}
-        hits = _worst(evaluation)
+        hits = worst_hits(evaluation)
         answered = set(evaluation.evaluated) - set(evaluation.unknown)
         decided: list[Verification] = []
         # Only open watches: decided ones stay deployed until a person retires them, and would otherwise fill the

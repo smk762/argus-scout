@@ -37,7 +37,7 @@ from argus_cortex import settings
 from argus_cortex.fs import PathRefused, safe_join
 from argus_cortex.net import plaintext_credential_host
 from argus_cortex.peers import peer_env, peer_url
-from argus_cortex.settings import Setting
+from argus_cortex.settings import Setting, parse_env
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -435,12 +435,7 @@ class WebhookChannel(ChannelSettings):
 
     @model_validator(mode="after")
     def _token_needs_tls_or_loopback(self) -> WebhookChannel:
-        # A bearer token on plain http to a non-loopback host crosses the network in cleartext.
-        if self.token_env and (where := plaintext_credential_host(self.url)):
-            raise ValueError(
-                f"token_env requires https (or http to loopback); {where} is plain http: use https, or list the host in "
-                "ARGUS_PLAIN_HTTP_KEY_HOSTS"
-            )
+        refuse_plaintext_token(self.token_env, self.url)
         return self
 
 
@@ -759,12 +754,7 @@ class EchoConfig(_Section):
 
     @model_validator(mode="after")
     def _token_needs_tls_or_loopback(self) -> EchoConfig:
-        # A bearer token on plain http to a non-loopback host crosses the network in cleartext.
-        if self.token_env and (where := plaintext_credential_host(self.url)):
-            raise ValueError(
-                f"token_env requires https (or http to loopback); {where} is plain http: use https, or list the host in "
-                "ARGUS_PLAIN_HTTP_KEY_HOSTS"
-            )
+        refuse_plaintext_token(self.token_env, self.url)
         return self
 
 
@@ -923,25 +913,18 @@ class ScoutConfig(_Section):
 # --- loading -----------------------------------------------------------------------------------------------
 
 
+def refuse_plaintext_token(token_env: str | None, url: object) -> None:
+    """A bearer token on plain http to a non-loopback host crosses the network in cleartext."""
+    if token_env and (where := plaintext_credential_host(url)):
+        raise ValueError(
+            f"token_env requires https (or http to loopback); {where} is plain http: use https, or list the host in "
+            "ARGUS_PLAIN_HTTP_KEY_HOSTS"
+        )
+
+
 def parse_env_file(path: Path) -> dict[str, str]:
     """``KEY=value`` lines from a ``.env`` file: ``#`` comments, optional ``export``, optional quotes."""
-    values: dict[str, str] = {}
-    for line in path.read_text().splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        line = line.removeprefix("export ").lstrip()
-        key, sep, value = line.partition("=")
-        key, value = key.strip(), value.strip()
-        if not sep or not _ENV_NAME.match(key):
-            continue
-        end = value.find(value[0], 1) if value[:1] in ("'", '"') else -1
-        rest = value[end + 1 :].lstrip() if end > 0 else None
-        if rest is not None and (not rest or rest.startswith("#")):
-            value = value[1:end]  # KEY="value" # comment: the quotes and the comment go
-        else:
-            value = value.split(" #", 1)[0].rstrip()
-        values[key] = value
+    values, _bad = parse_env(path.read_text())
     return values
 
 

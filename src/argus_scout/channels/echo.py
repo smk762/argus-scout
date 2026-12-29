@@ -90,7 +90,6 @@ STREAM_WIDTH = 4
 
 MAX_HEALTH_BYTES = 64 * 1024
 WARM_STATES = frozenset({"cpu", "gpu"})
-COLD_STATES = frozenset({"unloaded", "loading"})
 
 ECHO_VOICE_KEYS = ("voice_clone_id", "speaker", "voice_description", "instruction", "emotion", "speed")
 """The optional shared request fields, sent when configured. With ``text`` and ``language`` they are every field of

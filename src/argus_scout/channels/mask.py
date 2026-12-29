@@ -70,13 +70,13 @@ from typing import Any, Literal
 from urllib.parse import quote, urlsplit
 
 import structlog
-from argus_cortex.net import CheckedUrl, Reply, UrlRefused, afetch, check_url, plaintext_credential_host
+from argus_cortex.net import CheckedUrl, Reply, UrlRefused, afetch, check_url
 from pydantic import Field, model_validator
 
 import argus_scout
 from argus_scout.channels.audio import MissingExtra, Pcm, decode, require_numpy, to_s16le
 from argus_scout.channels.base import ChannelError, Delivery, DeliveryResult, SpeechAudio
-from argus_scout.config import ChannelSettings, EnvName, HttpUrl, fill_peer_url, resolve_secret
+from argus_scout.config import ChannelSettings, EnvName, HttpUrl, fill_peer_url, refuse_plaintext_token, resolve_secret
 from argus_scout.hosts import allow_host
 
 log = structlog.get_logger(__name__)
@@ -147,12 +147,7 @@ class MaskConfig(ChannelSettings):
 
     @model_validator(mode="after")
     def _token_needs_tls_or_loopback(self) -> MaskConfig:
-        # A bearer token on plain http to a non-loopback host crosses the network in cleartext.
-        if self.token_env and (where := plaintext_credential_host(self.url)):
-            raise ValueError(
-                f"token_env requires https (or http to loopback); {where} is plain http: use https, or list the host in "
-                "ARGUS_PLAIN_HTTP_KEY_HOSTS"
-            )
+        refuse_plaintext_token(self.token_env, self.url)
         return self
 
 

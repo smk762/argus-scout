@@ -20,7 +20,7 @@ Three steps, each its own function so it can be tested and explained:
    written from a deterministic template** (:func:`render_template`) from the same facts, so a briefing
    is never silently skipped. The report's ``meta.path`` says which ran (``llm`` or ``template``) and
    ``meta.fallback_reason`` why.
-4. **Check** (:func:`assess_completion`). A model answer is used only if it is whole: not cut off by the token
+4. **Check** (:func:`check_completion`). A model answer is used only if it is whole: not cut off by the token
    limit (``truncated``), and not hollow: past a low near-empty backstop (:data:`MIN_NARRATIVE_CHARS`), and naming every
    open item that is a warning, critical or needs an acknowledgement (:func:`must_mention`), and for a briefing
    every open recommendation at warning or above (:func:`must_mention_recs`), of those the prompt held
@@ -52,7 +52,7 @@ import unicodedata
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 import structlog
@@ -92,7 +92,6 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger()
 
-ReportKind = Literal["morning", "evening", "status"]
 REPORT_KINDS: tuple[str, ...] = ("morning", "evening", "status")
 
 SUITE_KIND = "suite"
@@ -812,12 +811,6 @@ def check_completion(completion: Completion, facts: Facts, shown: Collection[str
     return None
 
 
-def assess_completion(completion: Completion, facts: Facts) -> tuple[str, str] | None:
-    """:func:`check_completion` as ``(reason, detail)``, or ``None`` when the answer may be delivered."""
-    verdict = check_completion(completion, facts)
-    return None if verdict is None else (verdict.reason, verdict.detail)
-
-
 MAX_REJECTED_CHARS = 2000
 """How much of a refused model answer is kept in ``meta.rejected_text``."""
 _KEEP_CONTROLS = {"\n", "\t"}
@@ -1268,7 +1261,6 @@ __all__ = [
     "TariffFact",
     "Verdict",
     "all_clear_phrases",
-    "assess_completion",
     "check_completion",
     "clean_rejected",
     "build_narrator",

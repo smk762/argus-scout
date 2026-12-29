@@ -56,7 +56,7 @@ from argus_cortex import utc_now
 from argus_scout.approvals import StandingApprovals, guardrail_block
 from argus_scout.recommendations import Recommendation, Status
 from argus_scout.severity import Severity, rank
-from argus_scout.signals import Evaluation, SignalHit, further, peak_words
+from argus_scout.signals import Evaluation, SignalHit, further, peak_words, worst_hits
 from argus_scout.store.base import Store, StoreConflict, Verification
 
 log = structlog.get_logger()
@@ -131,16 +131,6 @@ class CycleReport:
         )
 
 
-def _worst(hits: Iterable[SignalHit]) -> dict[str, SignalHit]:
-    """One hit per key: the most severe (any evaluator may repeat a key)."""
-    by_key: dict[str, SignalHit] = {}
-    for hit in hits:
-        prev = by_key.get(hit.key)
-        if prev is None or rank(hit.severity) > rank(prev.severity):
-            by_key[hit.key] = hit
-    return by_key
-
-
 class RecommendationEngine:
     """Maintains recommendations from signal hits. See the module docstring for every decision."""
 
@@ -176,7 +166,7 @@ class RecommendationEngine:
             clear_after, unknown_at = hits.clear_after, hits.unknown_at
             if evaluated is None:
                 evaluated = hits.evaluated
-        by_key = _worst(hits)
+        by_key = worst_hits(hits)
         ran = set(evaluated) if evaluated is not None else {hit.rule for hit in by_key.values()}
         ran -= set(report.unknown)
 

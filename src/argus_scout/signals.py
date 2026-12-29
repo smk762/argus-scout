@@ -101,6 +101,24 @@ from argus_scout.severity import Severity, rank
 
 log = structlog.get_logger()
 
+
+def finite_number(value: float) -> float:
+    """``value`` if it is finite; ``inf`` and ``nan`` are refused (they pass ordering checks and never fire)."""
+    if not math.isfinite(value):
+        raise ValueError("must be a finite number")
+    return value
+
+
+def worst_hits(hits: Iterable[SignalHit]) -> dict[str, SignalHit]:
+    """One hit per key: the most severe (any evaluator may repeat a key)."""
+    by_key: dict[str, SignalHit] = {}
+    for hit in hits:
+        prev = by_key.get(hit.key)
+        if prev is None or rank(hit.severity) > rank(prev.severity):
+            by_key[hit.key] = hit
+    return by_key
+
+
 RESERVED = frozenset({"value", "threshold", "peak", "op", "rule", "severity", "for"})
 NUMERIC = frozenset({"value", "threshold", "peak"})
 MISSING_LABEL = "?"
@@ -250,10 +268,7 @@ class Escalation(_Strict):
     @field_validator("threshold")
     @classmethod
     def _finite(cls, value: float) -> float:
-        # ``inf`` passes the ordering check after a finite threshold, but can never fire and would be quoted.
-        if not math.isfinite(value):
-            raise ValueError("must be a finite number")
-        return value
+        return finite_number(value)
 
 
 class RuleBase(_Strict):
@@ -351,9 +366,7 @@ class SignalRule(RuleBase):
     @field_validator("threshold")
     @classmethod
     def _finite(cls, value: float) -> float:
-        if not math.isfinite(value):
-            raise ValueError("must be a finite number")
-        return value
+        return finite_number(value)
 
     @field_validator("for_", mode="before")
     @classmethod
@@ -716,6 +729,7 @@ __all__ = [
     "check_label_names",
     "dedup_key",
     "evaluate",
+    "finite_number",
     "format_duration",
     "further",
     "peak_words",
@@ -724,4 +738,5 @@ __all__ = [
     "render",
     "render_texts",
     "template_fields",
+    "worst_hits",
 ]

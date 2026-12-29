@@ -109,17 +109,17 @@ def test_a_refund_after_midnight_never_comes_off_the_new_day():
 def test_the_state_file_is_synced_before_it_replaces_the_old_one(tmp_path, monkeypatch):
     """A crash between the write and the rename must never leave an empty or stale file: fsync first."""
     import os
-    from pathlib import Path
 
-    import argus_scout.budget as budget_module
+    import argus_cortex.fs as fs
 
     events = []
-    real_fsync, real_replace = os.fsync, Path.replace
-    monkeypatch.setattr(budget_module.os, "fsync", lambda fd: (events.append("fsync"), real_fsync(fd))[1])
-    monkeypatch.setattr(Path, "replace", lambda self, target: (events.append("replace"), real_replace(self, target))[1])
+    real_fsync, real_replace = os.fsync, os.replace
+    monkeypatch.setattr(fs.os, "fsync", lambda fd: (events.append("fsync"), real_fsync(fd))[1])
+    monkeypatch.setattr(fs.os, "replace", lambda src, dst: (events.append("replace"), real_replace(src, dst))[1])
     state = tmp_path / "usage.json"
     assert DailyBudget({"llm": 3}, state_path=state).try_consume("llm")
-    assert events[-2:] == ["fsync", "replace"]
+    assert "fsync" in events and "replace" in events
+    assert events.index("fsync") < events.index("replace")
     assert DailyBudget({"llm": 3}, state_path=state).used("llm") == 1
 
 

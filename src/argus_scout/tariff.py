@@ -301,11 +301,6 @@ def next_period_change(tariff: Tariff, now: datetime | None = None) -> tuple[str
     return active.name, 0  # a single all-day period never changes
 
 
-def period_cost(units: float, period: TariffPeriod) -> float:
-    """Cost of ``units`` in ``period``, in minor currency units."""
-    return units * period.rate
-
-
 def tiered_cost(units: float, tiers: tuple[TariffTier, ...]) -> float:
     """Cost of ``units`` over block-rate ``tiers``, in minor currency units.
 
