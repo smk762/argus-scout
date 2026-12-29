@@ -569,41 +569,47 @@ async def test_the_documented_verifier_refuses_a_stale_altered_or_repeated_deliv
     assert json.loads(fresh.content)["delivery_id"] == message.key
 
 
+def altered(request: httpx.Request, *, body: bytes | None = None, **headers: str) -> httpx.Request:
+    """``request`` with ``headers`` (``X_Scout_Signature=...``) replaced, whatever their case, and perhaps another body.
+
+    Merging into a plain dict keeps both spellings of a header, and httpx joins them into one value that is always bad.
+    """
+    changed = httpx.Headers(request.headers)
+    del changed["Content-Length"]  # httpx sets it again for the new body
+    for name, value in headers.items():
+        changed[name.replace("_", "-")] = value
+    return httpx.Request(
+        request.method, request.url, headers=changed, content=request.content if body is None else body
+    )
+
+
 async def test_documented_verifier_handles_malformed_timestamp_and_bad_body():
+    """Each request here is correctly signed, so only the check it is named for can refuse it."""
     fetcher, sent = stub_fetcher(200)
     await post(HOOK, Delivery.from_event(event()), environ=ENV, fetcher=fetcher, now=datetime.now(UTC))
     [fresh] = sent
     verify = documented_verifier()
-    bad_ts = httpx.Request(
-        fresh.method,
-        fresh.url,
-        headers={**fresh.headers, "X-Scout-Timestamp": "not-an-int"},
-        content=fresh.content,
-    )
-    assert verify(bad_ts) is False
+
+    def signed(timestamp: str, body: bytes) -> httpx.Request:
+        request = altered(fresh, body=body, X_Scout_Timestamp=timestamp, X_Scout_Signature=sign("shh", timestamp, body))
+        assert request.headers.get_list("X-Scout-Timestamp") == [timestamp]
+        assert request.headers.get_list("X-Scout-Signature") == [sign("shh", timestamp, body)]
+        return request
+
     timestamp = fresh.headers["X-Scout-Timestamp"]
+    assert verify(signed(timestamp, fresh.content)) is True  # built the same way, a good one passes
+    assert verify(signed("not-an-int", fresh.content)) is False
     for raw_body in (b"not-json", b"[]", b"{}"):
-        signed_bad_body = httpx.Request(
-            fresh.method,
-            fresh.url,
-            headers={**fresh.headers, "X-Scout-Signature": sign("shh", timestamp, raw_body)},
-            content=raw_body,
-        )
-        assert verify(signed_bad_body) is False
+        assert verify(signed(timestamp, raw_body)) is False, raw_body
 
 
 async def test_documented_verifier_rejects_bad_signature():
     fetcher, sent = stub_fetcher(200)
     await post(HOOK, Delivery.from_event(event()), environ=ENV, fetcher=fetcher, now=datetime.now(UTC))
     [fresh] = sent
-    verify = documented_verifier()
-    bad_sig = httpx.Request(
-        fresh.method,
-        fresh.url,
-        headers={**fresh.headers, "X-Scout-Signature": "sha256=deadbeef"},
-        content=fresh.content,
-    )
-    assert verify(bad_sig) is False
+    bad_sig = altered(fresh, X_Scout_Signature="sha256=deadbeef")
+    assert bad_sig.headers.get_list("X-Scout-Signature") == ["sha256=deadbeef"]
+    assert documented_verifier()(bad_sig) is False
 
 
 async def test_webhook_payload_and_signature():
