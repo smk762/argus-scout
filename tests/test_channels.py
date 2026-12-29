@@ -477,59 +477,50 @@ def _documented_verifier_snippet() -> str:
 
 def _assert_no_exec_or_eval(source: str) -> None:
     tree = ast.parse(source)
-    banned = {"exec", "eval"}
-    indirect = {"getattr", "__import__", "compile"}
-    builtins_names = {"builtins", "__builtins__"}
-    forbidden = banned | indirect | builtins_names
-    aliases: set[str] = set()
-
-    def _is_forbidden_expr(expr: ast.AST) -> bool:
-        if isinstance(expr, ast.Name):
-            return expr.id in forbidden | aliases
-        if isinstance(expr, ast.Attribute):
-            return expr.attr in forbidden or _is_forbidden_expr(expr.value)
-        if isinstance(expr, ast.Subscript):
-            return _is_forbidden_expr(expr.value)
-        return False
+    allowed_imports = {"hashlib", "hmac", "json", "os", "time"}
+    allowed_bare_calls = {"int", "abs", "isinstance"}
+    allowed_module_calls = {("hmac", "new"), ("hmac", "compare_digest"), ("time", "time"), ("json", "loads")}
+    allowed_method_calls = {"encode", "get", "hexdigest"}
+    forbidden_names = {
+        "exec",
+        "eval",
+        "compile",
+        "getattr",
+        "setattr",
+        "delattr",
+        "__import__",
+        "builtins",
+        "__builtins__",
+        "globals",
+        "locals",
+        "vars",
+        "__dict__",
+    }
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                root = alias.name.split(".")[0]
-                if root in forbidden or alias.name in forbidden:
-                    raise AssertionError(f"documented verifier imports {alias.name}")
-                if alias.asname and (alias.asname in forbidden):
-                    aliases.add(alias.asname)
+                if alias.name not in allowed_imports or alias.asname is not None:
+                    raise AssertionError(f"documented verifier imports disallowed module {alias.name}")
         if isinstance(node, ast.ImportFrom):
-            module_root = (node.module or "").split(".")[0]
-            if module_root in builtins_names:
-                raise AssertionError(f"documented verifier imports from {node.module}")
-            for alias in node.names:
-                if alias.name in forbidden:
-                    raise AssertionError(f"documented verifier imports {alias.name}")
-                if alias.asname and alias.asname in forbidden:
-                    aliases.add(alias.asname)
-        if isinstance(node, ast.Assign) and _is_forbidden_expr(node.value):
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    aliases.add(target.id)
-        if (
-            isinstance(node, ast.AnnAssign)
-            and node.value is not None
-            and _is_forbidden_expr(node.value)
-            and isinstance(node.target, ast.Name)
-        ):
-            aliases.add(node.target.id)
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and node.id in forbidden | aliases:
-            raise AssertionError(f"documented verifier uses {node.id}")
-        if isinstance(node, ast.Attribute) and node.attr in forbidden:
-            raise AssertionError(f"documented verifier uses .{node.attr}")
-        if isinstance(node, ast.Call) and _is_forbidden_expr(node.func):
-            raise AssertionError("documented verifier calls forbidden builtin or alias")
-        if isinstance(node, ast.Subscript) and _is_forbidden_expr(node.value):
-            raise AssertionError("documented verifier indexes builtins or alias")
+            raise AssertionError(f"documented verifier uses from-import {node.module}")
+        if isinstance(node, ast.Name) and (node.id in forbidden_names or node.id.startswith("__")):
+            raise AssertionError(f"documented verifier uses forbidden name {node.id}")
+        if isinstance(node, ast.Attribute) and (node.attr in forbidden_names or node.attr.startswith("__")):
+            raise AssertionError(f"documented verifier uses forbidden attribute .{node.attr}")
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in forbidden_names:
+            raise AssertionError(f"documented verifier references forbidden string {node.value!r}")
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name):
+                if func.id not in allowed_bare_calls:
+                    raise AssertionError(f"documented verifier calls disallowed function {func.id}")
+            elif isinstance(func, ast.Attribute):
+                is_allowed_mod = isinstance(func.value, ast.Name) and (func.value.id, func.attr) in allowed_module_calls
+                if not is_allowed_mod and func.attr not in allowed_method_calls:
+                    raise AssertionError(f"documented verifier calls disallowed attribute .{func.attr}")
+            else:
+                raise AssertionError(f"documented verifier calls disallowed expression {type(func).__name__}")
 
 
 def test_documented_verifier_loads_the_page_without_exec():
@@ -544,6 +535,13 @@ def test_documented_verifier_loads_the_page_without_exec():
         "from builtins import exec as run\nrun('1')",
         "import builtins as b\nb.eval('1')",
         "obj.builtins['eval']('1')",
+        'globals()["ev" + "al"]("1")',
+        'vars(builtins)["exec"]("1")',
+        'locals()["eval"]("1")',
+        'obj.__dict__["eval"]("1")',
+        '__dict__["eval"]("1")',
+        'fn = globals().get("ev" + "al")\nfn("1")',
+        'x = "eval"',
     ],
 )
 def test_verifier_ast_gate_rejects_exec_eval_aliases(monkeypatch, snippet):
