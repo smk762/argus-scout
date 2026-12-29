@@ -240,12 +240,17 @@ try:
     ts = int(timestamp)
 except ValueError:
     ts = None
-ok = (
-    hmac.compare_digest(expected, signature)
-    and ts is not None
-    and abs(time.time() - ts) <= 300
-    and json.loads(body)["delivery_id"] not in seen  # the ids you already took, kept at least as long as the window
-)
+ok = hmac.compare_digest(expected, signature) and ts is not None and abs(time.time() - ts) <= 300
+if ok:
+    try:
+        payload = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        payload = None
+    ok = (
+        isinstance(payload, dict)
+        and isinstance(payload.get("delivery_id"), str)
+        and payload["delivery_id"] not in seen  # the ids you already took, kept at least as long as the window
+    )
 ```
 
 ### Payload (`argus-scout.delivery`, schema version 1)
