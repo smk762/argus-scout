@@ -705,3 +705,61 @@ def test_demo_report_parses_no_llm_boolean(tmp_path, value, expected):
     result = subprocess.run(["bash", str(script), "report"], env=env, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr + result.stdout
     assert json.loads(body_out.read_text())["no_llm"] is expected
+
+
+@pytest.mark.parametrize(
+    "recs_line",
+    ["", "   \n", "rec-1\n", "rec-1 not-a-number proposed critical GPU hot\n"],
+    ids=["empty", "blank", "missing-revision", "non-numeric-revision"],
+)
+def test_demo_run_aborts_without_approving_when_recommendation_missing_or_invalid(tmp_path, recs_line):
+    cmd_run = shell_function(DEMO / "demo.sh", "cmd_run")
+    calls_file = tmp_path / "approve_calls"
+    recs_file = tmp_path / "recs.txt"
+    recs_file.write_text(recs_line)
+    script = (
+        "set -euo pipefail\n"
+        "SCOUT=http://scout.test\n"
+        "say() { :; }\n"
+        "note() { :; }\n"
+        "scenario() { :; }\n"
+        "wait_for() { :; }\n"
+        "report() { :; }\n"
+        "dc() { :; }\n"
+        "sleep() { :; }\n"
+        "curl() { echo 'scout_signal_rule_up 0'; }\n"
+        f'recs() {{ if [[ "${{1:-}} ${{2:-}} ${{3:-}}" == "gpu-hot proposed critical" ]]; then cat "{recs_file}"; fi; }}\n'
+        f'api() {{ if [[ "$1" == "POST" && "$2" == */approve ]]; then printf "%s %s %s\\n" "$1" "$2" "${{3:-}}" >>"{calls_file}"; else echo \'{{"recommendations": []}}\'; fi; }}\n'
+        f"cmd_run() {{\n{cmd_run}}}\n"
+        "cmd_run\n"
+    )
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+    assert result.returncode != 0
+    assert not calls_file.exists() or calls_file.read_text() == ""
+    assert "numeric revision" in result.stderr
+
+
+def test_demo_run_approves_valid_critical_recommendation(tmp_path):
+    cmd_run = shell_function(DEMO / "demo.sh", "cmd_run")
+    calls_file = tmp_path / "approve_calls"
+    script = (
+        "set -euo pipefail\n"
+        "SCOUT=http://scout.test\n"
+        "say() { :; }\n"
+        "note() { :; }\n"
+        "scenario() { :; }\n"
+        "wait_for() { :; }\n"
+        "report() { :; }\n"
+        "dc() { :; }\n"
+        "sleep() { :; }\n"
+        "curl() { echo 'scout_signal_rule_up 0'; }\n"
+        'recs() { if [[ "${1:-} ${2:-} ${3:-}" == "gpu-hot proposed critical" ]]; then echo "rec-42 3 proposed critical GPU hot"; fi; }\n'
+        f'api() {{ if [[ "$1" == "POST" && "$2" == */approve ]]; then printf "%s %s %s\\n" "$1" "$2" "${{3:-}}" >>"{calls_file}"; else echo \'{{"recommendations": []}}\'; fi; }}\n'
+        f"cmd_run() {{\n{cmd_run}}}\n"
+        "cmd_run\n"
+    )
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr + result.stdout
+    call = calls_file.read_text().strip()
+    assert call.startswith("POST /api/recommendations/rec-42/approve ")
+    assert '"revision": 3' in call
