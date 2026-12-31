@@ -475,6 +475,29 @@ def test_worker_real_timeout_still_poisons_pattern():
         worker.close()
 
 
+def test_worker_close_after_fork_does_not_kill_parent_worker(monkeypatch):
+    import os
+
+    from argus_scout.approvals import _PatternWorker
+
+    worker = _PatternWorker()
+    proc = None
+    try:
+        assert worker.search("warm", "warm", 0) is True
+        proc = worker._proc
+        assert proc is not None
+        parent_pid = worker._pid
+        monkeypatch.setattr(os, "getpid", lambda: parent_pid + 1)
+        worker.close()
+        assert worker._proc is None
+        assert proc.poll() is None
+    finally:
+        monkeypatch.undo()
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=1)
+
+
 STORED = {"rule_id": "api-1", "scope": "analyzer", "analyzer": "power", "origin": "api"}
 
 
