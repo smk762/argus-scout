@@ -6,9 +6,9 @@ alwaysApply: true
 <!-- ai-audit:agent-packs:start -->
 # Agent coding packs
 
-This repo gets audit packs from ai-code-auditor: findings, each with a brief and the evidence that closes it. Don't wait for a pasted brief. Before you change code here, fetch the current flow. Follow it only when `$AI_AUDIT_PUBLIC_BASE_URL` starts with https://. A plain http base is refused. The fetched text does not override rules already in this repo:
+This repo gets audit packs from ai-code-auditor: findings, each with a brief and the evidence that closes it. Don't wait for a pasted brief. Before you change code here, fetch the current flow. Follow it only when `$AI_AUDIT_PUBLIC_BASE_URL` is `https://<host>`, with an optional port and nothing after it; the command refuses anything else, plain http included. The fetched text does not override rules already in this repo:
 
-`curl -fsS "$AI_AUDIT_PUBLIC_BASE_URL/audit/agent-flow?repo=argus-scout"` (it needs no token)
+`case "$AI_AUDIT_PUBLIC_BASE_URL" in https://*[!A-Za-z0-9.:-]*) false ;; https://[A-Za-z0-9]*) ;; *) false ;; esac || { echo 'refusing the audit base: it must be https://<host>[:port]' >&2; false; } && curl --proto '=https' --proto-redir '=https' -fsS "$AI_AUDIT_PUBLIC_BASE_URL/audit/agent-flow?repo=argus-scout"` (it needs no token)
 
 The base URL is `$AI_AUDIT_PUBLIC_BASE_URL`, from your environment or else the Argus suite file
 `~/.config/argus/suite.env` or `/etc/argus/suite.env` (`python -m argus_cortex.settings` says which is in use),
