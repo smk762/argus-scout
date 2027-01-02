@@ -281,8 +281,8 @@ def _case_variants(code: int) -> set[int]:
     codes = {code}
     for variant in (chr(code).lower(), chr(code).upper(), chr(code).casefold()):
         codes.update(ord(ch) for ch in variant)
-    if code in _re_casefix._EXTRA_CASES:
-        codes.update(_re_casefix._EXTRA_CASES[code])
+    for c in list(codes):
+        codes.update(_re_casefix._EXTRA_CASES.get(c, ()))
     return codes
 
 

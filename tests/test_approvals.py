@@ -344,6 +344,15 @@ def test_a_letter_whose_case_change_is_two_characters_is_vetted_not_a_crash(stan
     assert [rule.title_pattern for rule in approvals.rules()] == [pattern]
 
 
+def test_case_variants_includes_extra_cases_for_uppercase_inputs():
+    """``re._casefix._EXTRA_CASES`` is keyed by lowercased code points, so uppercase inputs must still pick up
+    their extra case-equivalents (e.g. ``'S'`` -> ``'ſ'``, ``'I'`` -> ``'ı'``)."""
+    from argus_scout.approvals import _case_variants
+
+    assert ord("\u017f") in _case_variants(ord("S"))  # LONG S
+    assert ord("\u0131") in _case_variants(ord("I"))  # DOTLESS I
+
+
 def test_a_backreference_in_a_branch_overlaps_the_other_branches():
     """``\\1`` is whatever its group matched, here the ``a`` the second branch starts with."""
     from argus_scout.approvals import check_pattern
