@@ -574,6 +574,9 @@ class _PatternWorker:
         self._poisoned: set[tuple[str, int]] = set()
 
     def close(self) -> None:
+        if self._proc is not None and os.getpid() != self._pid:
+            self._drop_inherited()
+            return
         proc, self._proc = self._proc, None
         if proc is None:
             return
